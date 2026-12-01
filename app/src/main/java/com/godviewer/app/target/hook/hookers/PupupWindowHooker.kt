@@ -9,11 +9,12 @@ import com.godviewer.app.target.hook.GvHook
 import com.godviewer.app.target.hook.GvMethodHook
 import com.godviewer.app.target.hook.IHooker
 import com.godviewer.app.target.hook.MethodHookParam
+import com.godviewer.app.target.rule.ViewRuleWindows
 import com.godviewer.app.target.util.getObjectField
 import com.godviewer.app.target.util.setGlobalHookClick
 
 /**
- * 延迟安装的 PopupWindow hook：未开编辑不拦截 invokePopup。
+ * PopupWindow hook：记录规则窗口，仅在编辑模式包装点击。
  */
 object PopupWindowClickHook {
     @Volatile
@@ -45,12 +46,20 @@ object PopupWindowClickHook {
                         // 单次 Popup 包装失败不影响弹出
                     }
                 }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    runCatching {
+                        val popup = param.thisObject as? PopupWindow ?: return
+                        val content = popup.contentView ?: return
+                        val root = getObjectField(popup, "mDecorView") as? ViewGroup ?: return
+                        ViewRuleWindows.register(root, content, "popup:${popup.javaClass.name}")
+                    }.onFailure { GvLog.w(TAG, "popup rule registration failed", it) }
+                }
             },
             WindowManager.LayoutParams::class.java,
         )
         if (handle != null) {
             installed = true
-            GvLog.i(TAG, "PopupWindow.invokePopup hooked (wrap only while edit on)")
+            GvLog.i(TAG, "PopupWindow.invokePopup hooked (track windows, wrap only while edit on)")
         }
     }
 }
@@ -62,6 +71,6 @@ object PopupWindowClickHook {
  */
 class PupupWindowHooker : IHooker {
     override fun onHook() {
-        // 延迟安装，见 PopupWindowClickHook.installIfNeeded()
+        PopupWindowClickHook.installIfNeeded()
     }
 }

@@ -73,12 +73,19 @@ data class ViewRule(
     @SerializedName("changed_image")
     var changedImage: Boolean = false,
     @SerializedName("timestamp")
-    var timestamp: Long = 0L
+    var timestamp: Long = 0L,
+    @SerializedName("window_key")
+    val windowKey: String? = null
 ) {
     /** 视图唯一键：同一 Activity 内 depth 路径 + 视图类名 */
-    data class RuleKey(val activityClass: String, val depth: List<Int>, val viewClass: String)
+    data class RuleKey(
+        val activityClass: String,
+        val depth: List<Int>,
+        val viewClass: String,
+        val windowKey: String? = null,
+    )
 
-    fun key(): RuleKey = RuleKey(activityClass, depth, viewClass)
+    fun key(): RuleKey = RuleKey(activityClass, depth, viewClass, windowKey)
 
     companion object {
         /** 文本匹配方式：精确相等（默认，textMatchMode 为 null 时同此） */

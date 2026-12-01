@@ -20,7 +20,6 @@ import com.godviewer.app.target.edit.SelectedViewHighlight
 import com.godviewer.app.target.hook.ModuleRes
 import com.godviewer.app.target.hook.ModuleRes.moduleRes
 import com.godviewer.app.target.rule.ViewRuleManager
-import com.godviewer.app.target.rule.getAttachedActivityFromView
 
 /**
  * 精简编辑弹窗：只展示元素名称、元素图标和 隐藏/高级/取消。
@@ -112,7 +111,7 @@ class QuickAttrDialog(
         }
         // 撤销上一个规则操作（如刚隐藏了别的视图）；无可撤销操作时隐藏按钮
         binding.undoButton.setOnClickListener {
-            val undone = ViewRuleManager.undoLastOperation(getAttachedActivityFromView(itemView))
+            val undone = ViewRuleManager.undoLastOperation(ViewRuleManager.activityFor(itemView))
             GvLog.d(TAG, "undo clicked undone=$undone")
             dismiss()
         }
@@ -160,7 +159,7 @@ class QuickAttrDialog(
             rule.changedVisibility = true
             if (rule.repeatable) {
                 // 列表项规则：保存后对账一次，所有同类项立即生效
-                ViewRuleManager.saveRule(rule, applyIn = getAttachedActivityFromView(itemView))
+                ViewRuleManager.saveRule(rule, applyIn = ViewRuleManager.activityFor(itemView))
                 toastRepeatableApplied()
             } else {
                 ViewRuleManager.applyRuleToView(itemView, rule)
@@ -173,6 +172,8 @@ class QuickAttrDialog(
             )
         } else {
             GvLog.w(TAG, "quick hide skipped: createRule null view=${itemView.javaClass.name}")
+            Toast.makeText(context, moduleRes.getString(R.string.view_rule_unavailable), Toast.LENGTH_SHORT).show()
+            return
         }
         // 隐藏后立刻取消高亮，等下一次点击再亮
         SelectedViewHighlight.clear()

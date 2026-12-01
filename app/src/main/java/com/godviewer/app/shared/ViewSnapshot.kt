@@ -3,6 +3,7 @@ package com.godviewer.app.shared
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import androidx.core.view.drawToBitmap
@@ -19,7 +20,7 @@ object ViewSnapshot {
     private const val MAX_PIXELS = 2_000_000
 
     fun capture(view: View?, maxEdge: Int = DEFAULT_MAX_EDGE): Bitmap? {
-        if (view == null) return null
+        if (view == null || !canCaptureOnCurrentThread(view)) return null
         if (view.visibility == View.GONE) return null
         val w = view.width
         val h = view.height
@@ -29,10 +30,17 @@ object ViewSnapshot {
             .getOrNull()
     }
 
+    private fun canCaptureOnCurrentThread(view: View): Boolean {
+        val ownerLooper = view.handler?.looper ?: Looper.getMainLooper()
+        return Looper.myLooper() === ownerLooper
+    }
+
     private fun captureInternal(view: View, maxEdge: Int): Bitmap {
         // 1) 优先 AndroidX drawToBitmap（已布局且软件层较稳）
         val raw = runCatching {
-            if (view.isLaidOut) view.drawToBitmap() else null
+            if (view.isLaidOut && maxOf(view.width, view.height) <= maxEdge &&
+                view.width.toLong() * view.height <= MAX_PIXELS
+            ) view.drawToBitmap() else null
         }.getOrNull()
         if (raw != null && !raw.isRecycled) {
             return scaleDown(raw, maxEdge)
@@ -49,6 +57,7 @@ object ViewSnapshot {
         if (scale != 1f) {
             canvas.scale(scale, scale)
         }
+        canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
         runCatching {
             view.draw(canvas)
         }.onFailure {
@@ -81,7 +90,7 @@ object ViewSnapshot {
         if (pixels * scale * scale > MAX_PIXELS) {
             scale = kotlin.math.sqrt(MAX_PIXELS.toDouble() / pixels.toDouble()).toFloat()
         }
-        return scale.coerceIn(0.05f, 1f)
+        return scale.coerceAtMost(1f)
     }
 
     /** 列表占位：1x1 透明，避免 Glide/ImageView 空引用路径 */

@@ -8,8 +8,6 @@ import android.widget.TextView
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.model.ViewRule
 import com.godviewer.app.target.rule.findViewBestMatch
-import com.godviewer.app.target.rule.getAttachedActivityFromView
-import com.godviewer.app.target.rule.getViewHierarchyDepth
 import com.godviewer.app.target.rule.isInActivityWindow
 import com.godviewer.app.target.rule.resourceNameOf
 import com.godviewer.app.target.rule.versionCode
@@ -66,6 +64,9 @@ object ViewRuleManager {
     fun rulesForActivity(activityClass: String): List<ViewRule> =
         rules.filter { it.activityClass == activityClass }
 
+    internal fun rulesForWindow(activityClass: String, windowKey: String): List<ViewRule> =
+        rules.filter { it.activityClass == activityClass && it.windowKey == windowKey && !it.repeatable }
+
     /** 是否存在任意 repeatable（列表项）规则（bind hook 安装门控，热路径用） */
     fun hasRepeatableRules(): Boolean = rules.any { it.repeatable }
 
@@ -79,20 +80,23 @@ object ViewRuleManager {
      *
      * @return 键 + item 根（不在列表内或缺安全锚时为 null）
      */
-    private fun ruleKeyFor(activity: Activity, view: View): Pair<ViewRule.RuleKey, View?> {
-        val anchor = listItemAnchor(view)?.takeIf { hasRepeatableAnchor(view) }
-        val depth = if (anchor != null) {
-            pathWithin(view, anchor) ?: getViewHierarchyDepth(view)
-        } else {
-            getViewHierarchyDepth(view)
-        }
-        return ViewRule.RuleKey(activity.componentName.className, depth, view.javaClass.name) to anchor
+    fun activityFor(view: View): Activity? = ViewRuleWindows.activityFor(view)
+
+    private fun ruleKeyFor(view: View): Pair<ViewRule.RuleKey, View?>? {
+        if (!view.isAttachedToWindow) return null
+        val activity = activityFor(view) ?: return null
+        val inActivity = isInActivityWindow(view, activity)
+        val windowKey = if (inActivity) null else ViewRuleWindows.keyFor(view) ?: return null
+        val root = if (inActivity) activity.window.decorView else view.rootView
+        if (!inActivity && view === root) return null
+        val anchor = if (inActivity) listItemAnchor(view)?.takeIf { hasRepeatableAnchor(view) } else null
+        val depth = pathWithin(view, anchor ?: root) ?: return null
+        return ViewRule.RuleKey(activity.componentName.className, depth, view.javaClass.name, windowKey) to anchor
     }
 
     /** 查找已存在的规则（对话框打开时判断是否已有规则） */
     fun findRule(view: View): ViewRule? {
-        val activity = getAttachedActivityFromView(view) ?: return null
-        val (key, _) = ruleKeyFor(activity, view)
+        val (key, _) = ruleKeyFor(view) ?: return null
         return rules.firstOrNull { it.key() == key }
     }
 
@@ -102,22 +106,19 @@ object ViewRuleManager {
      * 视图在列表项内时自动创建 repeatable 规则（对该 Activity 内所有同类项生效，
      * depth 语义变为自 item 根的路径）；缺 text/resourceName 区分锚时降级普通规则
      * （错杀零容忍，见 [ruleKeyFor]）；否则为普通规则。
-     * 视图不在 Activity 窗口（如对话框 / Popup 内部）或找不到 Activity 时返回 null。
+     * 已登记的独立窗口用窗口内部路径；窗口归属不明确时返回 null。
      */
     fun createRule(view: View): ViewRule? {
-        val activity = getAttachedActivityFromView(view) ?: return null
-        if (!isInActivityWindow(view, activity)) {
-            return null
-        }
+        val activity = activityFor(view) ?: return null
+        val (key, anchor) = ruleKeyFor(view) ?: return null
         val snapshot = ViewRuleApplier.captureSnapshot(view)
-        if (listItemAnchor(view) != null && !hasRepeatableAnchor(view)) {
+        if (key.windowKey == null && listItemAnchor(view) != null && !hasRepeatableAnchor(view)) {
             GvLog.w(
                 TAG,
                 "repeatable downgraded to normal rule: " +
                     "no text/resourceName anchor view=${view.javaClass.name}",
             )
         }
-        val (key, anchor) = ruleKeyFor(activity, view)
         val rule = ViewRule(
             packageName = activity.packageName,
             matchVersionCode = versionCode(activity),
@@ -132,7 +133,8 @@ object ViewRuleManager {
             repeatable = anchor != null,
             itemRootClass = anchor?.javaClass?.name,
             viewType = if (anchor != null) itemViewTypeOf(anchor) else 0,
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            windowKey = key.windowKey
         )
         // 视图此刻仍可见，截取缩略图供规则管理列表使用（与编辑弹窗预览一致），并持久化
         ViewRuleThumbnails.capture(view, rule)

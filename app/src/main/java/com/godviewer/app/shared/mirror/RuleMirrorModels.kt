@@ -76,8 +76,13 @@ fun sanitizePackageName(raw: String?): String? = sanitizeMirrorPackageName(raw)
 
 /** 规则 → 缩略图文件名键（与目标侧 thumbnail 命名算法一致的短 hash）。 */
 fun mirrorThumbnailKey(rule: ViewRule): String {
-    val raw = "${rule.activityClass}|${rule.viewClass}|${rule.depth.joinToString(",")}"
-    return sha256(raw).take(16)
+    return thumbnailKey(rule.key())
+}
+
+fun thumbnailKey(key: ViewRule.RuleKey): String {
+    val raw = "${key.activityClass}|${key.viewClass}|${key.depth.joinToString(",")}"
+    val scoped = key.windowKey?.let { "$raw|$it" } ?: raw
+    return sha256(scoped).take(16)
 }
 
 private val PACKAGE_NAME_REGEX =

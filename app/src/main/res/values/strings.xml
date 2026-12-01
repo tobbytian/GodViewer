@@ -318,4 +318,5 @@
     <string name="flutter_no_semantics">This widget has no semantics identity, cannot create a rule</string>
     <string name="flutter_action_tap">Tap it</string>
     <string name="repeatable_applied_toast">Rule applies to every matching item in this list</string>
+    <string name="view_rule_unavailable">This view was detached or belongs to an unsupported window. No rule was saved.</string>
 </resources>

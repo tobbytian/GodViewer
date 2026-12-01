@@ -11,6 +11,7 @@ import com.godviewer.app.target.hook.IHooker
 import com.godviewer.app.target.hook.MethodHookParam
 import com.godviewer.app.target.rule.RepeatableRuleReconciler
 import com.godviewer.app.target.rule.ViewRuleManager
+import com.godviewer.app.target.rule.ViewRuleWindows
 import com.godviewer.app.target.rule.findViewBestMatchAttempt
 import java.util.Collections
 import java.util.WeakHashMap
@@ -55,6 +56,7 @@ class ActivityLifecycleHooker : IHooker {
                         GvLog.d(TAG, "onPostResume ${activity.javaClass.name}")
                         resumedActivity = activity
                         liveActivities.add(activity)
+                        ViewRuleWindows.noteActivity(activity)
                         // 弹窗 BadToken 回退：View.context 不是 Activity 时用
                         ModuleDialogUi.noteResumedActivity(activity)
                         // repeatable（列表项）规则绑定期精确应用：仅当该包已有
@@ -80,6 +82,7 @@ class ActivityLifecycleHooker : IHooker {
                             ModuleDialogUi.noteResumedActivity(null)
                         }
                         liveActivities.remove(activity)
+                        ViewRuleWindows.forgetActivity(activity)
                         unregisterLayoutListener(activity)
                         SelectedViewHighlight.clearIfActivity(activity)
                     }.onFailure {
@@ -123,7 +126,7 @@ class ActivityLifecycleHooker : IHooker {
         var applied = 0
         for (rule in rules) {
             // repeatable（列表项）规则由尾部对账统一处理，depth 语义不同不能走绝对路径匹配
-            if (rule.repeatable) continue
+            if (rule.repeatable || rule.windowKey != null) continue
             runCatching {
                 val attempt = findViewBestMatchAttempt(activity, rule)
                 val view = attempt.view

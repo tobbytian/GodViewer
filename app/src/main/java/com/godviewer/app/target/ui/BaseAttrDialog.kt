@@ -25,7 +25,6 @@ import com.godviewer.app.target.edit.SelectedViewHighlight
 import com.godviewer.app.target.hook.ModuleRes
 import com.godviewer.app.target.hook.ModuleRes.moduleRes
 import com.godviewer.app.target.rule.ViewRuleManager
-import com.godviewer.app.target.rule.getAttachedActivityFromView
 import com.godviewer.app.databinding.LayoutBaseAttrDialogBinding
 import com.godviewer.app.shared.model.BaseViewAttrData
 import com.godviewer.app.shared.px
@@ -156,7 +155,7 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
         pendingRule?.let {
             if (it.repeatable) {
                 // 列表项规则：保存后对账一次，所有同类项立即生效
-                ViewRuleManager.saveRule(it, applyIn = getAttachedActivityFromView(itemView))
+                ViewRuleManager.saveRule(it, applyIn = ViewRuleManager.activityFor(itemView))
                 toastRepeatableApplied()
             } else {
                 ViewRuleManager.saveRule(it)
@@ -271,6 +270,10 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
             dismiss()
         }
         binding.applyButton.setOnClickListener {
+            if (pendingRule == null) {
+                Toast.makeText(context, moduleRes.getString(R.string.view_rule_unavailable), Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             GvLog.d(
                 TAG,
                 "apply clicked view=${itemView.javaClass.name} " +
@@ -290,7 +293,7 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
                 rule.modified = rule.modified.copy(visibility = View.GONE)
                 rule.changedVisibility = true
                 if (rule.repeatable) {
-                    ViewRuleManager.saveRule(rule, applyIn = getAttachedActivityFromView(itemView))
+                    ViewRuleManager.saveRule(rule, applyIn = ViewRuleManager.activityFor(itemView))
                     toastRepeatableApplied()
                 } else {
                     ViewRuleManager.applyRuleToView(itemView, rule)
@@ -299,6 +302,8 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
                 GvLog.d(TAG, "hide clicked view=${itemView.javaClass.name} key=${rule.key()}")
             } else {
                 GvLog.w(TAG, "hide skipped: no pending rule view=${itemView.javaClass.name}")
+                Toast.makeText(context, moduleRes.getString(R.string.view_rule_unavailable), Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
             }
             // 隐藏后立刻取消高亮，等下一次点击再亮
             SelectedViewHighlight.clear()
@@ -309,7 +314,7 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
             if (rule != null) {
                 // 统一走 deleteRule(restoreIn)：普通规则还原点选视图，
                 // repeatable 规则按登记表还原全部同类项
-                ViewRuleManager.deleteRule(rule, listOfNotNull(getAttachedActivityFromView(itemView)))
+                ViewRuleManager.deleteRule(rule, listOfNotNull(ViewRuleManager.activityFor(itemView)))
                 GvLog.d(TAG, "reset clicked view=${itemView.javaClass.name} key=${rule.key()}")
             } else {
                 GvLog.w(TAG, "reset skipped: no pending rule view=${itemView.javaClass.name}")

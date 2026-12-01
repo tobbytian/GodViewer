@@ -6,7 +6,7 @@ import android.graphics.BitmapFactory
 import android.view.View
 import com.godviewer.app.shared.ViewSnapshot
 import com.godviewer.app.shared.model.ViewRule
-import com.godviewer.app.shared.sha256
+import com.godviewer.app.shared.mirror.thumbnailKey
 import java.io.File
 import java.io.FileOutputStream
 
@@ -71,13 +71,7 @@ internal object ViewRuleThumbnails {
 
     private fun thumbnailFile(key: ViewRule.RuleKey): File? {
         val dir = thumbnailDir ?: return null
-        return File(dir, thumbnailName(key))
-    }
-
-    /** 规则键 → 文件名：键内容 SHA-256 前 16 位十六进制 + .png */
-    private fun thumbnailName(key: ViewRule.RuleKey): String {
-        val raw = "${key.activityClass}|${key.viewClass}|${key.depth.joinToString(",")}"
-        return sha256(raw).take(16) + ".png"
+        return File(dir, thumbnailKey(key) + ".png")
     }
 
     private fun saveThumbnailToFile(key: ViewRule.RuleKey, bitmap: Bitmap) {

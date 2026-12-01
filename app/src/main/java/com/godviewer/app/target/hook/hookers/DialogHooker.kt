@@ -1,6 +1,8 @@
 package com.godviewer.app.target.hook.hookers
 
 import android.app.Dialog
+import android.view.ViewGroup
+import com.godviewer.app.target.rule.ViewRuleWindows
 import android.os.Handler
 import android.os.Looper
 import com.godviewer.app.shared.GvLog
@@ -50,6 +52,13 @@ class DialogHooker : IHooker {
                         val context = runCatching { dialog.context }.getOrNull() ?: return
                         // 一律登记跟踪：宿主手动「关闭弹窗」按钮不依赖拦截开关
                         tracked[dialog] = System.currentTimeMillis()
+                        dialog.window?.decorView?.let { root ->
+                            val content = root.findViewById<ViewGroup>(android.R.id.content)
+                            ViewRuleWindows.register(
+                                root, content?.getChildAt(0) ?: content ?: root,
+                                "dialog:${dialog.javaClass.name}", dialog.ownerActivity,
+                            )
+                        }
                         val texts = DialogFingerprint.textsOf(dialog)
                         val pkgHasRules =
                             DialogRuleStore.all().any { it.packageName == context.packageName }

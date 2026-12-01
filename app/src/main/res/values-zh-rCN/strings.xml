@@ -319,4 +319,5 @@
     <string name="flutter_no_semantics">该控件没有语义标识，无法建立规则</string>
     <string name="flutter_action_tap">点击它</string>
     <string name="repeatable_applied_toast">规则已应用于本列表所有同类项</string>
+    <string name="view_rule_unavailable">控件已离开界面，或所属窗口暂不支持。规则未保存。</string>
 </resources>

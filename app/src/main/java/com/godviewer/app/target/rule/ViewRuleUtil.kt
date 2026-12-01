@@ -76,7 +76,11 @@ fun pathWithin(view: View, root: View): List<Int>? {
 
 /** 从 Activity 的 decorView 按 depth 路径定位视图 */
 fun findViewByDepth(activity: Activity, depth: List<Int>): View? {
-    var view: View = activity.window.decorView
+    return findViewByDepth(activity.window.decorView, depth)
+}
+
+internal fun findViewByDepth(root: View, depth: List<Int>): View? {
+    var view = root
     for (index in depth) {
         view = if (view is ViewGroup && index in 0 until view.childCount) {
             view.getChildAt(index)
@@ -173,7 +177,8 @@ fun resolveResourceId(view: View, resourceName: String): Int {
  * 详见 [findViewBestMatchAttempt] 与类头的"双锚"原则说明。
  */
 fun findViewBestMatch(activity: Activity, rule: ViewRule): View? {
-    return findViewBestMatchAttempt(activity, rule).view
+    return if (rule.windowKey != null) ViewRuleWindows.find(activity, rule)
+    else findViewBestMatchAttempt(activity, rule).view
 }
 
 /**
@@ -184,6 +189,7 @@ fun findViewBestMatch(activity: Activity, rule: ViewRule): View? {
  * - text 兜底只对没有资源名锚的规则启用（带锚规则的 text 兜底是误配源）。
  */
 fun findViewBestMatchAttempt(activity: Activity, rule: ViewRule): MatchAttempt {
+    if (rule.windowKey != null) return MatchAttempt.miss(MatchMiss.NO_LOCATOR)
     val strict = versionCode(activity) == rule.matchVersionCode
     val ruleName = rule.resourceName
     // 1) depth 主锚
