@@ -1,6 +1,7 @@
 package com.godviewer.app.target.hook.hookers
 
 import android.app.Activity
+import android.view.View
 import android.view.ViewTreeObserver
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.target.dialog.ModuleDialogUi
@@ -19,14 +20,16 @@ import java.util.WeakHashMap
 /**
  * 重放持久化规则（GodMode ActivityLifecycleHook 移植，只使用公共 API）：
  *
- * - hook Activity.onPostResume：Activity 恢复时应用该 Activity 的全部规则
- * - 每个 Activity 注册一次 onGlobalLayoutListener：布局变化（列表刷新、
- *   数据加载完成等）后重新应用规则
- * - onDestroy 时移除监听，WeakHashMap 防泄漏
+ * - hook Activity.onStart：提前登记窗口、注册监听并做首轮预重放，减少冷启动首帧闪烁
+ * - hook Activity.onPostResume：Activity 恢复时应用该 Activity 的全部规则并补抓缩略图
+ * - 每个 Activity 注册一次 onGlobalLayoutListener 与 onPreDrawListener：
+ *   布局变化后重新应用规则；绘制前若刚隐藏了原本可见的控件则取消该帧绘制（最多连续 1 次，防死循环）
+ * - onDestroy 时成对移除监听，WeakHashMap 防泄漏
  */
 class ActivityLifecycleHooker : IHooker {
 
     private val layoutListeners = WeakHashMap<Activity, ViewTreeObserver.OnGlobalLayoutListener>()
+    private val preDrawListeners = WeakHashMap<Activity, ViewTreeObserver.OnPreDrawListener>()
 
     companion object {
         private const val TAG = "Lifecycle"
@@ -45,6 +48,24 @@ class ActivityLifecycleHooker : IHooker {
     }
 
     override fun onHook() {
+        GvHook.findAndHookMethod(
+            Activity::class.java,
+            "onStart",
+            object : GvMethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    runCatching {
+                        val activity = param.thisObject as? Activity ?: return
+                        liveActivities.add(activity)
+                        ViewRuleWindows.noteActivity(activity)
+                        RecyclerBindingHooker.installIfNeeded(activity)
+                        replay(activity, captureThumbs = false)
+                        registerLayoutListener(activity)
+                    }.onFailure {
+                        GvLog.e(TAG, "onStart hook failed", it)
+                    }
+                }
+            },
+        )
         GvHook.findAndHookMethod(
             Activity::class.java,
             "onPostResume",
@@ -94,38 +115,71 @@ class ActivityLifecycleHooker : IHooker {
     }
 
     private fun registerLayoutListener(activity: Activity) {
-        if (layoutListeners.containsKey(activity)) {
-            return
-        }
         val decor = runCatching { activity.window?.decorView }.getOrNull() ?: return
         val vto = runCatching { decor.viewTreeObserver }.getOrNull() ?: return
-        val listener = ViewTreeObserver.OnGlobalLayoutListener {
-            runCatching { replay(activity, captureThumbs = false) }
-                .onFailure { GvLog.e(TAG, "layout replay failed", it) }
+        if (!layoutListeners.containsKey(activity)) {
+            val listener = ViewTreeObserver.OnGlobalLayoutListener {
+                runCatching { replay(activity, captureThumbs = false) }
+                    .onFailure { GvLog.e(TAG, "layout replay failed", it) }
+            }
+            runCatching { vto.addOnGlobalLayoutListener(listener) }
+                .onSuccess { layoutListeners[activity] = listener }
+                .onFailure { GvLog.e(TAG, "addOnGlobalLayoutListener failed", it) }
         }
-        runCatching { vto.addOnGlobalLayoutListener(listener) }
-            .onSuccess { layoutListeners[activity] = listener }
-            .onFailure { GvLog.e(TAG, "addOnGlobalLayoutListener failed", it) }
+        if (!preDrawListeners.containsKey(activity)) {
+            var skippedConsecutive = 0
+            val preDraw = ViewTreeObserver.OnPreDrawListener {
+                val hidVisible = runCatching { replay(activity, captureThumbs = false) }
+                    .onFailure { GvLog.e(TAG, "preDraw replay failed", it) }
+                    .getOrDefault(false)
+                // 本帧刚把原本可见的待隐藏视图设为不可见时取消这一帧绘制，避免原貌闪现；
+                // 连续最多取消 1 帧，防止动态页面反复改 visibility 造成绘制饿死。
+                if (hidVisible && skippedConsecutive < 1) {
+                    skippedConsecutive++
+                    false
+                } else {
+                    skippedConsecutive = 0
+                    true
+                }
+            }
+            runCatching { vto.addOnPreDrawListener(preDraw) }
+                .onSuccess { preDrawListeners[activity] = preDraw }
+                .onFailure { GvLog.e(TAG, "addOnPreDrawListener failed", it) }
+        }
     }
 
     private fun unregisterLayoutListener(activity: Activity) {
+        val vto = runCatching { activity.window?.decorView?.viewTreeObserver }.getOrNull()
         layoutListeners.remove(activity)?.let { listener ->
             runCatching {
-                activity.window?.decorView?.viewTreeObserver
-                    ?.removeOnGlobalLayoutListener(listener)
+                if (vto != null && vto.isAlive) {
+                    vto.removeOnGlobalLayoutListener(listener)
+                }
+            }
+        }
+        preDrawListeners.remove(activity)?.let { listener ->
+            runCatching {
+                if (vto != null && vto.isAlive) {
+                    vto.removeOnPreDrawListener(listener)
+                }
             }
         }
     }
 
-    private fun replay(activity: Activity, captureThumbs: Boolean = true) {
+    /**
+     * 对 [activity] 重放规则。
+     * @return 本轮是否有原本 [View.VISIBLE] 的视图被隐藏为非可见（供 OnPreDraw 决定是否跳过闪现帧）。
+     */
+    private fun replay(activity: Activity, captureThumbs: Boolean = true): Boolean {
         val activityClass = runCatching { activity.componentName?.className }.getOrNull()
-            ?: return
+            ?: return false
         val rules = runCatching { ViewRuleManager.rulesForActivity(activityClass) }
             .getOrDefault(emptyList())
-        if (rules.isEmpty()) return
+        if (rules.isEmpty()) return false
         var applied = 0
+        var hidVisible = false
         for (rule in rules) {
-            // repeatable（列表项）规则由尾部对账统一处理，depth 语义不同不能走绝对路径匹配
+            // repeatable（列表项）规则由尾部对账统一处理，独立窗口规则由 ViewRuleWindows 重放
             if (rule.repeatable || rule.windowKey != null) continue
             runCatching {
                 val attempt = findViewBestMatchAttempt(activity, rule)
@@ -142,7 +196,11 @@ class ActivityLifecycleHooker : IHooker {
                     }
                     return@runCatching
                 }
+                val wasVisible = view.visibility == View.VISIBLE
                 ViewRuleManager.applyRuleToView(view, rule)
+                if (wasVisible && view.visibility != View.VISIBLE) {
+                    hidVisible = true
+                }
                 applied++
                 if (captureThumbs) {
                     // 仅 Activity 恢复时补抓一次缩略图（已有则跳过）；布局过程中跳过，
@@ -159,5 +217,6 @@ class ActivityLifecycleHooker : IHooker {
         // repeatable（列表项）规则布局期对账：应用新命中的同类项、还原失效项。
         // 无 repeatable 规则时其内部直接返回，逐帧零开销。
         RepeatableRuleReconciler.reconcile(activity)
+        return hidVisible
     }
 }

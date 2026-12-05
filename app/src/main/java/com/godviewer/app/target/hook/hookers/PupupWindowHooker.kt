@@ -46,6 +46,7 @@ object PopupWindowClickHook {
                         // 单次 Popup 包装失败不影响弹出
                     }
                 }
+
                 override fun afterHookedMethod(param: MethodHookParam) {
                     runCatching {
                         val popup = param.thisObject as? PopupWindow ?: return

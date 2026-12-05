@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.godviewer.app.BuildConfig
 import com.godviewer.app.R
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.host.entry.EntryControlUi
 import com.godviewer.app.host.prefs.HostPrefs
 import com.godviewer.app.shared.GITHUB_PAGE_URL
@@ -138,7 +138,7 @@ class HomeFragment : Fragment() {
     /** 右侧统计卡：镜像应用数 / 规则总数（视图 + 弹窗）/ 累计拦截次数（弹窗 + 控件） */
     private fun refreshStats() {
         val ctx = requireContext()
-        val packages = RuleMirror.listPackages(ctx)
+        val packages = RuleMirrorStore.listPackages(ctx)
         binding.statsApps.text = packages.size.toString()
         binding.statsRules.text = packages.sumOf { it.ruleCount }.toString()
         binding.statsBlocked.text = HostPrefs.totalInterceptCount(ctx).toString()

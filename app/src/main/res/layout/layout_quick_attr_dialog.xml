@@ -27,6 +27,30 @@
         android:clipToOutline="true"
         android:scaleType="fitCenter" />
 
+    <!-- 层级微调：父控件 / 子控件（直接上一级 / 回退或选直接子级） -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/parent_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:tag="GODVIEWER_IGNORE_HOOK" />
+
+        <Button
+            android:id="@+id/children_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:tag="GODVIEWER_IGNORE_HOOK" />
+    </LinearLayout>
+
     <!-- 主操作：隐藏 / 高级编辑 -->
     <LinearLayout
         android:layout_width="match_parent"

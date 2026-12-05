@@ -1,7 +1,8 @@
 package com.godviewer.app.target.rule
 
 import android.content.Context
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.target.mirror.RuleMirrorPush
+import com.godviewer.app.shared.GvDirs
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.model.ViewRule
 import com.google.gson.Gson
@@ -12,8 +13,8 @@ import java.util.concurrent.Executors
 
 /**
  * 规则存储：JSON 文件保存在目标应用自己的数据目录
- * （files/godviewer/rules.json），读写都在被注入的目标进程内完成，
- * 无需跨进程 / 系统级权限，天然兼容 Android 16。
+ * （files/.io_cache/rules.json，中性目录名防检测，见 [GvDirs]），
+ * 读写都在被注入的目标进程内完成，无需跨进程 / 系统级权限，天然兼容 Android 16。
  */
 internal class RuleStore(private val context: Context) {
 
@@ -21,16 +22,18 @@ internal class RuleStore(private val context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
 
     private val rulesFile: File
-        get() = File(File(context.filesDir, "godviewer"), "rules.json")
+        get() = File(GvDirs.dataDir(context), "rules.json")
 
     @Synchronized
     fun load(): List<ViewRule> {
         return try {
             val file = rulesFile
-            if (!file.exists()) {
+            // 迁移失败时回退读旧目录（GvDirs 首次访问已 best-effort 迁移）
+            val effective = if (file.exists()) file else GvDirs.legacyFile(context, "rules.json")
+            if (!effective.exists()) {
                 return emptyList()
             }
-            val wrapper = gson.fromJson(file.readText(), RulesFile::class.java)
+            val wrapper = gson.fromJson(effective.readText(), RulesFile::class.java)
             wrapper?.rules ?: emptyList()
         } catch (e: Exception) {
             // 文件损坏时当作无规则处理，绝不能让目标应用崩溃
@@ -58,7 +61,7 @@ internal class RuleStore(private val context: Context) {
                 // 镜像同步到本体（失败不影响目标应用）
                 val packageName = rules.firstOrNull()?.packageName
                     ?: context.packageName
-                RuleMirror.pushFromTarget(context, packageName, rules)
+                RuleMirrorPush.pushFromTarget(context, packageName, rules)
             } catch (e: Exception) {
                 // 持久化失败不影响目标应用运行，但必须留痕（对齐 DialogRuleStore）
                 GvLog.w("Rule", "rules persist failed", e)

@@ -3,7 +3,7 @@ package com.godviewer.app.target.util
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.children
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.target.dispatch.ViewClickWrapper
 import com.godviewer.app.target.edit.ViewHitUtil
 

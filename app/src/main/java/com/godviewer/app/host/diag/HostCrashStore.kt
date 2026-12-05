@@ -135,7 +135,7 @@ object HostCrashStore {
             }
             appendLine()
             appendLine(
-                "(Also on device: /data/data/${meta.packageName}/files/godviewer/last-crash.txt)",
+                "(Also on device: /data/data/${meta.packageName}/files/.io_cache/last-crash.txt)",
             )
         }
     }

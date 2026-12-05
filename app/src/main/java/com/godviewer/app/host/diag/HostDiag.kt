@@ -84,9 +84,9 @@ object HostDiag {
             }
             appendLine()
             appendLine("--- optional adb ---")
-            appendLine("adb logcat -d | findstr /i \"GodViewer AndroidRuntime FATAL\"")
-            appendLine("adb shell run-as <target.pkg> cat files/godviewer/diag-ring.txt")
-            appendLine("adb shell run-as <target.pkg> cat files/godviewer/last-crash.txt")
+            appendLine("adb logcat -d | findstr /i \"GodViewer SysUtil AndroidRuntime FATAL\"")
+            appendLine("adb shell run-as <target.pkg> cat files/.io_cache/diag-ring.txt")
+            appendLine("adb shell run-as <target.pkg> cat files/.io_cache/last-crash.txt")
             appendLine("module ${BuildConfig.PACKAGE_NAME} ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) debug=${BuildConfig.DEBUG}")
         }
     }

@@ -20,13 +20,19 @@ class ViewDataFetcher(private val view: View) : DataFetcher<Bitmap> {
         if (cancelled.get()) return
         val task = Runnable {
             if (cancelled.get()) return@Runnable
-            val bitmap = if (view.isAttachedToWindow) ViewSnapshot.capture(view) else null
-            if (cancelled.get()) {
-                bitmap?.recycle()
-            } else if (bitmap != null) {
-                callback.onDataReady(bitmap)
-            } else {
-                callback.onLoadFailed(IllegalStateException("view snapshot unavailable"))
+            try {
+                val bitmap = if (view.isAttachedToWindow) ViewSnapshot.capture(view) else null
+                if (cancelled.get()) {
+                    bitmap?.recycle()
+                } else if (bitmap != null) {
+                    callback.onDataReady(bitmap)
+                } else {
+                    callback.onLoadFailed(IllegalStateException("view snapshot unavailable"))
+                }
+            } catch (e: Exception) {
+                if (!cancelled.get()) {
+                    callback.onLoadFailed(e)
+                }
             }
         }
         captureTask = task

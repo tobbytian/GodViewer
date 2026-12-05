@@ -8,6 +8,7 @@ import com.godviewer.app.shared.AndroidAppCompat
 import com.godviewer.app.shared.diag.DiagBuffer
 import com.godviewer.app.target.diag.TargetCrashProbe
 import com.godviewer.app.target.flutter.FlutterBridge
+import com.godviewer.app.target.flutter.FlutterNativeProbe
 import com.godviewer.app.target.hook.hookers.ActivityLifecycleHooker
 import com.godviewer.app.target.hook.hookers.ApplicationHooker
 import com.godviewer.app.target.hook.hookers.DialogHooker
@@ -110,12 +111,20 @@ class GodViewerModule : XposedModule() {
         runCatching { TargetCrashProbe.installEarlyHandler() }
             .onFailure { GvLog.e(TAG, "installEarlyHandler failed", it) }
         for (hooker in hookers) {
+            val name = hooker.javaClass.simpleName
+            GvLog.i(TAG, "event=hooker_begin name=$name")
             runCatching { hooker.onHook() }
-                .onFailure { GvLog.e(TAG, "hooker failed: ${hooker.javaClass.simpleName}", it) }
+                .onSuccess { GvLog.i(TAG, "event=hooker_done name=$name") }
+                .onFailure { GvLog.e(TAG, "event=hooker_failed name=$name", it) }
         }
         // Flutter 桥：被动观察 hook（非 Flutter App 静默跳过；无行为改动直到语义树开启）
-        runCatching { FlutterBridge.ensureInstalled(param.classLoader) }
+        val isFlutterApp = runCatching { FlutterBridge.ensureInstalled(param.classLoader) }
             .onFailure { GvLog.e(TAG, "flutter bridge install failed", it) }
+            .getOrDefault(false)
+        if (isFlutterApp) {
+            runCatching { FlutterNativeProbe.tryAttach() }
+                .onFailure { GvLog.w(TAG, "flutter native probe attach failed", it) }
+        }
         GvLog.i(TAG, "event=package_ready_done package=$packageName (idle: no touch hooks until edit on)")
     }
 

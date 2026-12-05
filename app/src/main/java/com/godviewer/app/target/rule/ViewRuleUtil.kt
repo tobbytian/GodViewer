@@ -104,11 +104,62 @@ fun findViewByText(view: View, text: String): View? {
     return null
 }
 
-/** 从视图上溯 Context 链找到所属 Activity */
+/** 视图所在视图树的根 View（沿 parent 向上到顶） */
+private fun rootViewOf(view: View): View {
+    var v: View = view
+    var parent: ViewParent? = view.parent
+    while (parent is ViewGroup) {
+        v = parent
+        parent = v.parent
+    }
+    return v
+}
+
+/**
+ * 从 [candidate] 及其 [Activity.getParent] 链（兼容 ActivityGroup / LocalActivityManager
+ * 内嵌子 Activity，如微博 MainTabActivity）中查找真正持有 [root] 的顶层窗口 Activity。
+ */
+private fun matchWindowOwner(candidate: Activity, root: View): Activity? {
+    var current: Activity? = candidate
+    var steps = 0
+    while (current != null && steps < 8) {
+        if (current.window?.decorView === root) {
+            return current
+        }
+        val parent = current.parent
+        if (parent === current) break
+        current = parent
+        steps++
+    }
+    return null
+}
+
+/**
+ * 从视图上溯找到所属 Activity。
+ *
+ * 优先解析真正持有当前窗口根（`decorView === rootView`）的顶层 Activity，
+ * 避免 ActivityGroup 子 Activity 或跨 Context 挂树时误取内层 Activity
+ * 导致 [isInActivityWindow] 误判；若视图确实不在任何 Activity 主窗口内
+ * （如 Dialog / PopupWindow），则回退返回沿途找到的第一个 Activity。
+ */
 fun getAttachedActivityFromView(view: View): Activity? {
-    getActivityFromViewContext(view.context)?.let { return it }
-    val parent = view.parent
-    return if (parent is ViewGroup) getAttachedActivityFromView(parent) else null
+    val root = rootViewOf(view)
+    getActivityFromViewContext(root.context)?.let { rootAct ->
+        matchWindowOwner(rootAct, root)?.let { return it }
+    }
+    var firstFallback: Activity? = null
+    var current: View? = view
+    while (current != null) {
+        val act = getActivityFromViewContext(current.context)
+        if (act != null) {
+            if (firstFallback == null) {
+                firstFallback = act
+            }
+            matchWindowOwner(act, root)?.let { return it }
+        }
+        current = current.parent as? ViewGroup
+    }
+    return firstFallback
 }
 
 private fun getActivityFromViewContext(context: Context): Activity? {
@@ -126,13 +177,7 @@ private fun getActivityFromViewContext(context: Context): Activity? {
 
 /** 视图是否属于 Activity 自身的窗口（排除对话框 / PopupWindow 的视图） */
 fun isInActivityWindow(view: View, activity: Activity): Boolean {
-    var v: View = view
-    var parent: ViewParent? = view.parent
-    while (parent is ViewGroup) {
-        v = parent
-        parent = v.parent
-    }
-    return v === activity.window.decorView
+    return rootViewOf(view) === activity.window.decorView
 }
 
 /** 目标应用当前版本号 */
@@ -228,195 +273,4 @@ fun findViewBestMatchAttempt(activity: Activity, rule: ViewRule): MatchAttempt {
         return MatchAttempt.miss(MatchMiss.TEXT_MISS)
     }
     return MatchAttempt.miss(if (rule.depth.isEmpty()) MatchMiss.NO_LOCATOR else MatchMiss.DEPTH_PATH_MISSING)
-}
-
-// ---------- repeatable（列表项规则）匹配 ----------
-
-/** 单条 repeatable 规则在一次对账/预览里的最大命中数，防极端列表整帧卡顿 */
-private const val MAX_REPEATABLE_MATCHES = 300
-
-/** (RecyclerView, AbsListView) 按目标 ClassLoader 缓存；RecyclerView 不存在时为 null */
-private val listContainerClasses = HashMap<ClassLoader, Pair<Class<*>?, Class<*>?>>()
-
-internal fun listContainerClassesOf(view: View): Pair<Class<*>?, Class<*>?> {
-    val loader = view.javaClass.classLoader ?: return null to android.widget.AbsListView::class.java
-    return synchronized(listContainerClasses) {
-        listContainerClasses.getOrPut(loader) {
-            val listView = runCatching { android.widget.AbsListView::class.java }.getOrNull()
-            val recyclerView = runCatching {
-                Class.forName("androidx.recyclerview.widget.RecyclerView", false, loader)
-            }.getOrNull()
-            recyclerView to listView
-        }
-    }
-}
-
-/**
- * 视图所在列表项的 item 根（RecyclerView / ListView 的直接子项）。
- * 不在任何列表内时返回 null —— 此时按普通规则处理。
- */
-fun listItemAnchor(view: View): View? {
-    val (recyclerView, listView) = listContainerClassesOf(view)
-    var v: View = view
-    var parent: ViewParent? = view.parent
-    while (parent is ViewGroup) {
-        if ((recyclerView != null && recyclerView.isInstance(parent)) ||
-            (listView != null && listView.isInstance(parent))
-        ) {
-            return v
-        }
-        v = parent
-        parent = v.parent
-    }
-    return null
-}
-
-/**
- * 捕获侧：[anchor]（item 根）在 RecyclerView 中的 adapter viewType，
- * bind 路径按它过滤混类型列表的同类项。ListView 或反射失败一律返回 0
- * （= [ViewRule.viewType] 不过滤，向后兼容）。
- */
-fun itemViewTypeOf(anchor: View): Int {
-    val (recyclerViewClass, _) = listContainerClassesOf(anchor)
-    val container = anchor.parent as? ViewGroup ?: return 0
-    if (recyclerViewClass == null || !recyclerViewClass.isInstance(container)) return 0
-    return runCatching {
-        val position = container.javaClass
-            .getMethod("getChildAdapterPosition", View::class.java)
-            .invoke(container, anchor) as? Int ?: return 0
-        if (position < 0) return 0
-        val adapter = container.javaClass.getMethod("getAdapter")
-            .invoke(container) ?: return 0
-        adapter.javaClass
-            .getMethod("getItemViewType", Int::class.javaPrimitiveType)
-            .invoke(adapter, position) as? Int ?: 0
-    }.getOrDefault(0)
-}
-
-/**
- * repeatable 安全锚检查：text 或 resourceName 至少一个非空。
- * 两者皆无的规则会命中列表里**所有**同路径视图（混合 item 类型时即错杀）——
- * 错杀零容忍：创建侧据此拒绝 repeatable（降级普通规则），匹配侧据此刻底
- * （防宿主编辑 / 导入产出此类规则）。
- */
-fun hasRepeatableAnchor(view: View): Boolean {
-    if (!resourceNameOf(view).isNullOrEmpty()) return true
-    return (view as? TextView)?.text?.isNotEmpty() == true
-}
-
-/**
- * 单视图是否命中 repeatable 规则：自 [view] 上溯 [ViewRule.depth]（itemPath）锚定
- * item 根并校验 [ViewRule.itemRootClass]，再 AND 校验 viewClass / resourceName /
- * text（按 textMatchMode）。所有非空字段必须全部匹配。
- */
-fun matchRepeatableView(rule: ViewRule, view: View): Boolean {
-    if (!rule.repeatable) return false
-    val rootClass = rule.itemRootClass ?: return false
-    // 错杀零容忍：无任何区分锚的规则不参与匹配（创建侧已拦截，这里兜底
-    // 宿主编辑 / 导入下发的规则）
-    if (rule.text.isNullOrEmpty() && rule.resourceName.isNullOrEmpty()) return false
-    if (view.javaClass.name != rule.viewClass) return false
-    var v: View = view
-    for (i in rule.depth.indices.reversed()) {
-        val parent = v.parent as? ViewGroup ?: return false
-        if (parent.indexOfChild(v) != rule.depth[i]) return false
-        v = parent
-    }
-    if (v.javaClass.name != rootClass) return false
-    // viewType 判别（对账路径）：bind 路径由 viewTypeMatches 过滤；hook 未激活
-    // 由对账器覆盖 RecyclerView 时同样要防混类型错杀。候选类型读不到（≤0）
-    // 视为不匹配——宁漏勿错。
-    if (rule.viewType > 0) {
-        val candidateType = itemViewTypeOf(v)
-        if (candidateType <= 0 || candidateType != rule.viewType) return false
-    }
-    if (!rule.resourceName.isNullOrEmpty() && resourceNameOf(view) != rule.resourceName) {
-        return false
-    }
-    if (!rule.text.isNullOrEmpty() &&
-        !textMatches((view as? TextView)?.text?.toString(), rule.text, rule.textMatchMode)
-    ) {
-        return false
-    }
-    return true
-}
-
-/**
- * bind 路径（[RecyclerBindingHooker]）专用：自 item 根按 [ViewRule.depth]
- * （itemPath 语义）向下导航到目标视图并做 AND 校验。
- *
- * 与逐候选上溯验证的 [matchRepeatableView] 相反：这是"从 item 根往下走"的
- * 精确管线（借鉴 GodMode-Pro navigateAndValidate）——导航本身就是主校验
- * （逐级 childIndex），终点再验 viewClass / resourceName / text。
- * 本规则 schema 未存逐级类名，故不做类名链回退（布局期对账兜底漏应用）。
- *
- * @return 验证通过的目标视图；导航失败或校验失败返回 null
- */
-fun findTargetInItem(itemRoot: View, rule: ViewRule): View? {
-    if (!rule.repeatable) return null
-    // 错杀零容忍：无任何区分锚的规则不参与 bind 路径应用（同 matchRepeatableView）
-    if (rule.text.isNullOrEmpty() && rule.resourceName.isNullOrEmpty()) return null
-    if (rule.itemRootClass != null && itemRoot.javaClass.name != rule.itemRootClass) {
-        return null
-    }
-    var v: View = itemRoot
-    for (index in rule.depth) {
-        v = if (v is ViewGroup && index in 0 until v.childCount) {
-            v.getChildAt(index)
-        } else {
-            return null
-        }
-    }
-    if (v.javaClass.name != rule.viewClass) return null
-    if (!rule.resourceName.isNullOrEmpty() && resourceNameOf(v) != rule.resourceName) {
-        return null
-    }
-    if (!rule.text.isNullOrEmpty() &&
-        !textMatches((v as? TextView)?.text?.toString(), rule.text, rule.textMatchMode)
-    ) {
-        return null
-    }
-    return v
-}
-
-/** [viewType] 过滤：规则未记录（0）不过滤；否则必须与当前 item 的 viewType 一致
- * （候选类型未知也视为不匹配——错杀零容忍，宁漏勿错） */
-fun viewTypeMatches(rule: ViewRule, boundViewType: Int): Boolean {
-    return rule.viewType <= 0 || rule.viewType == boundViewType
-}
-
-/** 在 Activity 中收集 repeatable 规则命中的全部视图（上限 [MAX_REPEATABLE_MATCHES]） */
-fun findRepeatableMatches(activity: Activity, rule: ViewRule): List<View> {
-    val out = ArrayList<View>()
-    if (!rule.repeatable) return out
-    val decor = runCatching { activity.window?.decorView }.getOrNull() ?: return out
-    collectRepeatableMatches(decor, rule, out)
-    return out
-}
-
-private fun collectRepeatableMatches(view: View, rule: ViewRule, out: ArrayList<View>) {
-    if (out.size >= MAX_REPEATABLE_MATCHES) return
-    if (matchRepeatableView(rule, view)) {
-        out.add(view)
-        return
-    }
-    if (view is ViewGroup) {
-        for (i in 0 until view.childCount) {
-            collectRepeatableMatches(view.getChildAt(i), rule, out)
-        }
-    }
-}
-
-/** 按 [mode] 匹配文本；正则非法等异常一律回落精确匹配，绝不抛给调用方 */
-fun textMatches(candidate: String?, pattern: String, mode: String?): Boolean {
-    val c = candidate ?: return false
-    return runCatching {
-        when (mode) {
-            ViewRule.MATCH_MODE_CONTAINS -> c.contains(pattern)
-            ViewRule.MATCH_MODE_PREFIX -> c.startsWith(pattern)
-            ViewRule.MATCH_MODE_SUFFIX -> c.endsWith(pattern)
-            ViewRule.MATCH_MODE_REGEX -> Regex(pattern).containsMatchIn(c)
-            else -> c == pattern
-        }
-    }.getOrDefault(c == pattern)
 }

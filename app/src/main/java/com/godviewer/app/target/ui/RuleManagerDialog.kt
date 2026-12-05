@@ -9,7 +9,7 @@ import android.os.Bundle
 import android.text.SpannableString
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.R
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.model.DialogRule

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import com.godviewer.app.shared.AndroidAppCompat
 import com.godviewer.app.shared.GvLog
@@ -71,7 +72,32 @@ object FlutterBridge {
 
     private val jniRefs = CopyOnWriteArrayList<WeakReference<Any>>()
     private var flutterViewRef: WeakReference<View>? = null
-    private var setSemanticsEnabledMethod: Pair<Class<*>, java.lang.reflect.Method>? = null
+    private var setSemanticsMethods: Pair<Class<*>, List<java.lang.reflect.Method>>? = null
+    private val hookedDelegateClasses = HashSet<Class<*>>()
+    @Volatile
+    private var lastUpdateEventMs: Long = 0L
+    @Volatile
+    private var lastProviderSyncMs: Long = 0L
+    private const val PROVIDER_SYNC_MIN_MS = 200L
+    private const val PROVIDER_MAX_NODES = 1024
+
+    private val getChildIdMethod: java.lang.reflect.Method? by lazy {
+        runCatching {
+            AccessibilityNodeInfo::class.java.getDeclaredMethod(
+                "getChildId",
+                Int::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    private val getVirtualDescendantIdMethod: java.lang.reflect.Method? by lazy {
+        runCatching {
+            AccessibilityNodeInfo::class.java.getDeclaredMethod(
+                "getVirtualDescendantId",
+                Long::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+        }.getOrNull()
+    }
 
     /** 语义树快照：id → 节点（仅根 0 可达部分；主线程读写） */
     @Volatile
@@ -93,7 +119,7 @@ object FlutterBridge {
         var hooked = 0
         for (method in jniClass.declaredMethods) {
             when {
-                method.name == "updateSemantics" && method.parameterCount == 3 -> {
+                method.name == "updateSemantics" && method.parameterCount >= 2 -> {
                     if (GvHook.hookMethod(method, UpdateSemanticsHook()) != null) hooked++
                 }
                 method.name == "setAccessibilityDelegate" && method.parameterCount == 1 -> {
@@ -133,8 +159,49 @@ object FlutterBridge {
 
     private fun captureEngine(jni: Any?, delegate: Any?) {
         if (jni != null) addJni(jni)
-        if (delegate != null && flutterViewRef?.get() == null) {
-            locateFlutterView(delegate)
+        if (delegate != null) {
+            hookDelegateUpdateSemanticsIfNeeded(delegate)
+            if (flutterViewRef?.get() == null) {
+                locateFlutterView(delegate)
+            }
+        }
+    }
+
+    /**
+     * 双保险：按参数类型 `(ByteBuffer, String[], ByteBuffer[])` 匹配并 hook delegate 的
+     * updateSemantics 实现（防 ART JNI CallVoidMethod 绕过或 R8 改名）。
+     */
+    private fun hookDelegateUpdateSemanticsIfNeeded(delegate: Any) {
+        val cls = delegate.javaClass
+        synchronized(hookedDelegateClasses) {
+            if (!hookedDelegateClasses.add(cls)) return
+        }
+        runCatching {
+            for (m in cls.declaredMethods) {
+                val pts = m.parameterTypes
+                if (pts.size == 3 &&
+                    pts[0] == ByteBuffer::class.java &&
+                    pts[1] == Array<String>::class.java &&
+                    pts[2] == Array<ByteBuffer>::class.java
+                ) {
+                    if (GvHook.hookMethod(m, DelegateUpdateSemanticsHook()) != null) {
+                        GvLog.i(TAG, "hooked delegate updateSemantics: ${cls.name}.${m.name}")
+                    }
+                }
+            }
+        }.onFailure { GvLog.w(TAG, "hookDelegateUpdateSemantics failed", it) }
+    }
+
+    private class DelegateUpdateSemanticsHook : GvMethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) {
+            try {
+                // 若 FlutterJNI.updateSemantics 刚处理过同一次更新则跳过重复解析
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastUpdateEventMs < 5L) return
+                handleUpdateSemantics(null, param.args)
+            } catch (t: Throwable) {
+                GvLog.e(TAG, "delegate handleUpdateSemantics failed", t)
+            }
         }
     }
 
@@ -177,12 +244,28 @@ object FlutterBridge {
         if (jni != null) addJni(jni)
         // 旁路成本控制：编辑关闭且无 flutter 规则时不解析（TalkBack 开启时引擎可能持续推送）
         if (!EditMode.isEnabled() && !FlutterRuleManager.hasRules()) return
-        val buffer = args.getOrNull(0) as? ByteBuffer ?: return
-        val strings = args.getOrNull(1) as? Array<String> ?: return
+        val buffer = args.getOrNull(0) as? ByteBuffer ?: run {
+            GvLog.d(TAG, "updateSemantics skip: arg0=${args.getOrNull(0)?.javaClass?.simpleName}")
+            return
+        }
+        val strings = args.getOrNull(1) as? Array<String> ?: run {
+            GvLog.d(TAG, "updateSemantics skip: arg1=${args.getOrNull(1)?.javaClass?.simpleName}")
+            return
+        }
         @Suppress("UNCHECKED_CAST")
         val attrArgs = (args.getOrNull(2) as? Array<ByteBuffer>) ?: emptyArray()
+        lastUpdateEventMs = android.os.SystemClock.uptimeMillis()
+
+        // 先从 wire-format 提取路由名（namesRoute 标志位），几何坐标以 AccessibilityNodeProvider 为准
+        // （provider 返回的 getBoundsInScreen 已由引擎正确应用 DPR 与视口变换，无 1/DPR 偏移问题）
         val parsed = FlutterSemanticsParser.parse(buffer, strings, attrArgs)
         if (parsed != null) {
+            updateRouteNameFrom(parsed.values)
+        }
+        if (syncFromProvider(force = true)) {
+            maybeLogProbeSnapshot()
+            FlutterMaskController.onTreeUpdated()
+        } else if (parsed != null) {
             applyParsed(parsed.values)
         }
     }
@@ -236,61 +319,43 @@ object FlutterBridge {
     }
 
     private fun updateRouteName() {
+        updateRouteNameFrom(nodes.values)
+    }
+
+    private fun updateRouteNameFrom(candidates: Collection<FlutterSemanticsNode>) {
         var found: FlutterSemanticsNode? = null
-        for (node in nodes.values) {
+        for (node in candidates) {
             if (node.namesRoute) found = node
         }
         val name = found?.label ?: found?.identifier
-        if (name != routeName) {
-            GvLog.i(TAG, "flutter route -> ${name ?: "(null)"} (nodes=${nodes.size})")
+        if (name != null && name != routeName) {
+            GvLog.i(TAG, "flutter route -> $name (nodes=${nodes.size})")
             routeName = name
-            maybeAutoClosePopup(name)
+            FlutterPopupCloser.onRouteChanged(
+                route = name,
+                postDelayed = { delay, task -> postOnMain(delay, task) },
+                nodesProvider = { nodes.values },
+                dispatchTap = { dispatchTap(it) },
+            )
         }
     }
-
-    // ------------------------------------------------------------ popup close
-
-    /** 自动关闭的按钮文案白名单（App 自己点掉 = 真移除弹窗） */
-    private val CLOSE_LABELS = setOf(
-        "关闭", "跳过", "取消", "知道了", "知道啦", "以后再说", "稍后再说", "稍后",
-        "忽略", "不再提示", "暂不更新", "×", "✕", "x", "X",
-        "Close", "Skip", "Cancel", "Later", "Not now", "No thanks", "Dismiss", "OK",
-    )
-
-    private var lastAutoCloseRoute: String? = null
-
-    /**
-     * F3 弹窗自动拦截：检测到新弹窗路由后，在弹窗子树里找"关闭类"按钮并下发语义 TAP，
-     * 让 App 自己 pop 路由（真移除）。没有关闭按钮的弹窗（如强制更新）不动 ——
-     * 自动替用户点"更新"这类有副作用的按钮越权了。
-     */
-    private fun maybeAutoClosePopup(route: String?) {
-        if (route.isNullOrEmpty()) return
-        if (lastAutoCloseRoute == route) return
-        lastAutoCloseRoute = route
-        postOnMain(600L) {
-            val button = findCloseButton()
-            if (button == null) {
-                GvLog.d(TAG, "popup \"$route\" has no close button; skip auto-close")
-            } else if (dispatchTap(button.id)) {
-                GvLog.i(
-                    TAG,
-                    "popup auto-closed via \"${button.displayText()}\" route=\"$route\"",
-                )
-            }
-        }
-    }
-
-    private fun findCloseButton(): FlutterSemanticsNode? =
-        nodes.values.firstOrNull { node ->
-            node.hasTapAction && node.displayText()?.trim()?.let { it in CLOSE_LABELS } == true
-        }
 
     /**
      * 对语义节点下发 TAP（等价无障碍点击）：App 在 Dart 侧自己处理，
      * 弹窗会被真正 pop（真移除），按钮会被真正触发。
      */
     fun dispatchTap(nodeId: Int): Boolean {
+        // 优先走公共 AccessibilityNodeProvider.performAction（零反射，跨引擎最稳）
+        val provider = flutterView()?.accessibilityNodeProvider
+        if (provider != null) {
+            val ok = runCatching {
+                provider.performAction(nodeId, AccessibilityNodeInfo.ACTION_CLICK, null)
+            }.getOrDefault(false)
+            if (ok) {
+                GvLog.i(TAG, "provider tap dispatched node=$nodeId")
+                return true
+            }
+        }
         val jni = jniRefs.firstOrNull { it.get() != null }?.get() ?: return false
         return runCatching {
             val method = jni.javaClass.getMethod(
@@ -306,6 +371,103 @@ object FlutterBridge {
         }.onFailure {
             GvLog.w(TAG, "dispatchSemanticsAction($nodeId) failed", it)
         }.getOrDefault(false)
+    }
+
+    /**
+     * 通过 FlutterView 公共 `AccessibilityNodeProvider` 同步拉取完整语义树。
+     *
+     * 当新版 Flutter / ART 下 `updateSemantics` JNI 回调未触发 Java hook 时，
+     * 只要语义树已开启，provider 内始终持有最新、已算好屏幕坐标的虚拟节点树。
+     */
+    fun syncFromProvider(force: Boolean = false): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!force && now - lastProviderSyncMs < PROVIDER_SYNC_MIN_MS) return nodes.isNotEmpty()
+        val view = flutterView() ?: return false
+        val provider = view.accessibilityNodeProvider ?: return false
+        val childIdGetter = getChildIdMethod ?: return false
+
+        val collected = HashMap<Int, FlutterSemanticsNode>(128)
+        val visited = HashSet<Int>(128)
+        val queue = ArrayDeque<Int>()
+        queue.addLast(AccessibilityNodeProvider.HOST_VIEW_ID)
+        visited.add(AccessibilityNodeProvider.HOST_VIEW_ID)
+
+        var rootVirtualId = ROOT_NODE_ID
+        val tempRect = Rect()
+
+        while (queue.isNotEmpty() && collected.size < PROVIDER_MAX_NODES) {
+            val vid = queue.removeFirst()
+            val info = runCatching { provider.createAccessibilityNodeInfo(vid) }.getOrNull()
+                ?: continue
+            try {
+                val node = FlutterSemanticsNode().apply {
+                    id = vid
+                    val desc = info.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+                    val txt = info.text?.toString()?.takeIf { it.isNotBlank() }
+                    label = txt ?: desc
+                    value = if (txt != null && desc != null && desc != txt) desc else null
+                    identifier = info.viewIdResourceName?.takeIf { it.isNotBlank() }
+                    val cn = info.className?.toString().orEmpty()
+                    var f = 0L
+                    if (cn.contains("Button", ignoreCase = true)) f = f or (1L shl FlutterSemanticsNode.FLAG_IS_BUTTON)
+                    if (cn.contains("EditText", ignoreCase = true)) f = f or (1L shl FlutterSemanticsNode.FLAG_IS_TEXT_FIELD)
+                    if (cn.contains("Image", ignoreCase = true)) f = f or (1L shl FlutterSemanticsNode.FLAG_IS_IMAGE)
+                    flags = f
+                    if (info.isClickable ||
+                        info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                    ) {
+                        actions = actions or (1 shl FlutterSemanticsNode.ACTION_TAP)
+                    }
+                    info.getBoundsInScreen(tempRect)
+                    if (!tempRect.isEmpty) {
+                        precomputedScreenRect = Rect(tempRect)
+                        left = tempRect.left.toFloat()
+                        top = tempRect.top.toFloat()
+                        right = tempRect.right.toFloat()
+                        bottom = tempRect.bottom.toFloat()
+                    }
+                }
+                val childCount = info.childCount
+                for (i in 0 until childCount) {
+                    val packed = runCatching { childIdGetter.invoke(info, i) as? Long }.getOrNull()
+                        ?: continue
+                    val childVid = extractVirtualId(packed)
+                    node.childrenTraversal.add(childVid)
+                    node.childrenHitTest.add(childVid)
+                    if (visited.add(childVid)) {
+                        queue.addLast(childVid)
+                    }
+                }
+                if (vid == AccessibilityNodeProvider.HOST_VIEW_ID) {
+                    rootVirtualId = vid
+                }
+                collected[vid] = node
+            } finally {
+                @Suppress("DEPRECATION")
+                runCatching { info.recycle() }
+            }
+        }
+
+        // 若 HOST_VIEW_ID(-1) 存在但只包了一层虚拟根，挂到 ROOT_NODE_ID(0) 方便统一 hitTest
+        if (collected.size <= 1) return false
+        if (!collected.containsKey(ROOT_NODE_ID) && collected.containsKey(rootVirtualId)) {
+            collected[ROOT_NODE_ID] = collected.getValue(rootVirtualId)
+        }
+        val prevSize = nodes.size
+        nodes = collected
+        lastProviderSyncMs = now
+        updateCount++
+        if (collected.size != prevSize) {
+            GvLog.d(TAG, "provider sync ok nodes=${collected.size}")
+        }
+        return true
+    }
+
+    private fun extractVirtualId(packedNodeId: Long): Int {
+        val reflected = getVirtualDescendantIdMethod?.let { m ->
+            runCatching { m.invoke(null, packedNodeId) as? Int }.getOrNull()
+        }
+        return reflected ?: (packedNodeId ushr 32).toInt()
     }
 
     private var probeSnapshotPending = false
@@ -342,7 +504,16 @@ object FlutterBridge {
                 routeName = null
                 FlutterMaskController.clear()
             }
-            if (want) probeSnapshotPending = true
+            if (want) {
+                probeSnapshotPending = true
+                // 开启语义后主动从 provider 同步一次，确保立即可命中与重放规则
+                postOnMain(400L) {
+                    if (syncFromProvider(force = true)) {
+                        maybeLogProbeSnapshot()
+                        FlutterMaskController.onTreeUpdated()
+                    }
+                }
+            }
         }
     }
 
@@ -351,31 +522,62 @@ object FlutterBridge {
         jniRefs.removeAll { it.get() == null }
         for (ref in jniRefs) {
             val jni = ref.get() ?: continue
-            val pair = semanticsMethodFor(jni) ?: continue
-            any = runCatching {
-                pair.second.invoke(jni, on)
-                true
-            }.onFailure {
-                GvLog.w(TAG, "setSemanticsEnabled($on) failed", it)
-            }.getOrDefault(false) || any
+            val attached = runCatching {
+                jni.javaClass.getMethod("isAttached").invoke(jni) as? Boolean
+            }.getOrNull()
+            GvLog.d(TAG, "toggle semantics=$on attached=$attached jni=${System.identityHashCode(jni)}")
+            val methods = semanticsMethodsFor(jni)
+            if (methods.isEmpty()) continue
+            for (method in methods) {
+                any = runCatching {
+                    method.invoke(jni, on)
+                    true
+                }.onFailure {
+                    GvLog.w(TAG, "${method.name}($on) failed", it)
+                }.getOrDefault(false) || any
+            }
+            // 部分 Flutter 3.x 引擎需要同步设置 ACCESSIBLE_NAVIGATION(1) 特性位才推送语义树
+            runCatching {
+                val featMethod = jni.javaClass.getDeclaredMethod(
+                    "setAccessibilityFeatures",
+                    Int::class.javaPrimitiveType,
+                ).apply { isAccessible = true }
+                featMethod.invoke(jni, if (on) 1 else 0)
+            }
         }
         if (any) GvLog.i(TAG, "semantics -> $on (engines=${jniRefs.size})")
         return any
     }
 
-    private fun semanticsMethodFor(jni: Any): Pair<Class<*>, java.lang.reflect.Method>? {
-        setSemanticsEnabledMethod?.let { cached ->
-            if (cached.first == jni.javaClass) return cached
+    /**
+     * 兼容各代 Flutter 引擎：新版引擎拆分出 `setSemanticsTreeEnabled` / `setSemanticsEnabledInNative`，
+     * 仅调 `setSemanticsEnabled` 可能不触发 C++ 构建语义树，这里一并解析并按序触发。
+     */
+    private fun semanticsMethodsFor(jni: Any): List<java.lang.reflect.Method> {
+        setSemanticsMethods?.let { cached ->
+            if (cached.first == jni.javaClass) return cached.second
         }
-        val method = runCatching {
-            jni.javaClass.getMethod("setSemanticsEnabled", Boolean::class.javaPrimitiveType)
-        }.onFailure {
+        val names = listOf(
+            "setSemanticsEnabled",
+            "setSemanticsTreeEnabled",
+            "setSemanticsEnabledInNative",
+        )
+        val found = ArrayList<java.lang.reflect.Method>(names.size)
+        for (name in names) {
+            runCatching {
+                jni.javaClass.getDeclaredMethod(name, Boolean::class.javaPrimitiveType).apply {
+                    isAccessible = true
+                }
+            }.getOrNull()?.let { found.add(it) }
+        }
+        if (found.isEmpty()) {
             semanticsControlSupported = false
-            GvLog.w(TAG, "setSemanticsEnabled not resolvable; flutter support disabled for this app", it)
-        }.getOrNull() ?: return null
-        val pair = jni.javaClass to method
-        setSemanticsEnabledMethod = pair
-        return pair
+            GvLog.w(TAG, "no semantics toggle method resolvable; flutter support disabled for this app")
+            return emptyList()
+        }
+        GvLog.d(TAG, "resolved semantics toggles: ${found.joinToString(",") { it.name }}")
+        setSemanticsMethods = jni.javaClass to found
+        return found
     }
 
     fun onEditModeChanged(enabled: Boolean) {
@@ -391,17 +593,50 @@ object FlutterBridge {
     /** 捕获到的 FlutterView（可能为空：非 Flutter App / 定位失败） */
     fun flutterView(): View? = flutterViewRef?.get()?.takeIf { it.isAttachedToWindow }
 
-    /** 编辑命中判断：目标 View 即捕获的 FlutterView（或其直接宿主 SurfaceView 子级） */
+    /**
+     * 编辑命中判断：仅把 FlutterView 本体及其直接渲染表面（SurfaceView / TextureView /
+     * FlutterImageView 等）视为 Flutter 表面。
+     *
+     * 嵌在 FlutterView 内部的原生 PlatformView（AndroidView、原生广告容器、WebView 等）
+     * 不归此类，放行给 GodViewer 原生编辑流，支持真 GONE 与属性编辑。
+     */
     fun isFlutterSurface(view: View?): Boolean {
         if (view == null) return false
         val captured = flutterViewRef?.get() ?: return false
-        return view === captured || view.parent === captured
+        if (view === captured) return true
+        if (view.parent === captured) {
+            return isFlutterRenderSurface(view)
+        }
+        return false
+    }
+
+    private fun isFlutterRenderSurface(view: View): Boolean {
+        if (view is android.view.SurfaceView || view is android.view.TextureView) return true
+        // 原生 PlatformView 容器通常是 ViewGroup（如 PlatformViewWrapper / FlutterMutatorView）
+        // 或标准原生控件；FlutterImageView 直接继承 View，类名可能被 R8 混淆。
+        if (view is android.view.ViewGroup) return false
+        if (view is android.widget.TextView || view is android.widget.ImageView) return false
+        val cn = view.javaClass.name
+        if (cn.startsWith("android.widget.") || cn.startsWith("android.webkit.")) return false
+        return true
     }
 
     /** FlutterView 屏幕偏移写入 [out]；定位失败时返回 false */
     fun flutterViewLocation(out: IntArray): Boolean {
         val view = flutterView() ?: return false
         view.getLocationOnScreen(out)
+        return true
+    }
+
+    /** FlutterView 屏幕像素矩形写入 [out]；未附着或尺寸无效时返回 false */
+    fun flutterViewBounds(out: Rect): Boolean {
+        val view = flutterView() ?: return false
+        val w = view.width
+        val h = view.height
+        if (w <= 0 || h <= 0) return false
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        out.set(loc[0], loc[1], loc[0] + w, loc[1] + h)
         return true
     }
 
@@ -412,9 +647,16 @@ object FlutterBridge {
      * @param flutterViewLoc [flutterViewLocation] 的结果
      */
     fun hitTest(rawX: Float, rawY: Float, flutterViewLoc: IntArray): FlutterSemanticsNode? {
-        val root = nodes[ROOT_NODE_ID] ?: return null
+        // 每次点击前按节流同步最新 provider 语义树（防滚动/切页后坐标过期）
+        syncFromProvider(force = nodes.isEmpty())
+        val root = nodes[ROOT_NODE_ID] ?: nodes[AccessibilityNodeProvider.HOST_VIEW_ID] ?: return null
         val rect = Rect()
-        return hitDfs(root, rawX, rawY, flutterViewLoc, rect)
+        val hit = hitDfs(root, rawX, rawY, flutterViewLoc, rect)
+        // 若命中的是纯全屏容器根节点且没有任何语义文案，返回 null 交由区域框选兜底
+        if (hit != null && hit.id == AccessibilityNodeProvider.HOST_VIEW_ID && hit.displayText() == null) {
+            return null
+        }
+        return hit
     }
 
     private fun hitDfs(

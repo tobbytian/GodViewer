@@ -20,7 +20,17 @@ object ViewSnapshot {
     private const val MAX_PIXELS = 2_000_000
 
     fun capture(view: View?, maxEdge: Int = DEFAULT_MAX_EDGE): Bitmap? {
-        if (view == null || !canCaptureOnCurrentThread(view)) return null
+        if (view == null) return null
+        // Android View.draw / drawToBitmap 只能在 View 所属 UI 线程执行；在后台线程绘制
+        // Compose (AndroidComposeView) 会触发 SnapshotStateObserver 多线程断言崩溃。
+        if (!canCaptureOnCurrentThread(view)) {
+            Log.w(
+                TAG,
+                "capture skipped off view UI thread view=${view.javaClass.name} " +
+                    "thread=${Thread.currentThread().name}",
+            )
+            return null
+        }
         if (view.visibility == View.GONE) return null
         val w = view.width
         val h = view.height
@@ -36,7 +46,7 @@ object ViewSnapshot {
     }
 
     private fun captureInternal(view: View, maxEdge: Int): Bitmap {
-        // 1) 优先 AndroidX drawToBitmap（已布局且软件层较稳）
+        // 1) 优先 AndroidX drawToBitmap（已布局、尺寸在上限内且软件层较稳）
         val raw = runCatching {
             if (view.isLaidOut && maxOf(view.width, view.height) <= maxEdge &&
                 view.width.toLong() * view.height <= MAX_PIXELS

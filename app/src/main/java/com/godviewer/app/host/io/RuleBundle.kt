@@ -1,7 +1,7 @@
 package com.godviewer.app.host.io
 
 import android.content.Context
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.host.control.PendingCommandStore
 import com.godviewer.app.shared.model.DialogRule
 import com.godviewer.app.shared.model.ViewRule
@@ -49,7 +49,7 @@ data class RuleBundle(
 
         /** 从镜像构建全部应用的批量信封；镜像全空时返回 null */
         fun all(context: Context): RuleBundle? {
-            val entries = RuleMirror.listPackages(context)
+            val entries = RuleMirrorStore.listPackages(context)
                 .mapNotNull { entryFor(context, it.packageName) }
                 .filterNot { it.isEmpty }
             if (entries.isEmpty()) return null
@@ -82,13 +82,13 @@ data class RuleBundle(
          */
         private fun entryFor(context: Context, packageName: String): AppEntry? {
             val viewRules = effectiveRules(
-                mirror = RuleMirror.loadRules(context, packageName),
+                mirror = RuleMirrorStore.loadRules(context, packageName),
                 deleteKeys = PendingCommandStore.pendingViewDeleteKeys(context, packageName),
                 upserts = PendingCommandStore.pendingViewUpserts(context, packageName),
                 keyOf = { it.key() },
             )
             val dialogRules = effectiveRules(
-                mirror = RuleMirror.loadDialogRules(context, packageName),
+                mirror = RuleMirrorStore.loadDialogRules(context, packageName),
                 deleteKeys = PendingCommandStore.pendingDialogDeleteKeys(context, packageName),
                 upserts = PendingCommandStore.pendingDialogUpserts(context, packageName),
                 keyOf = { it.key() },
@@ -96,7 +96,7 @@ data class RuleBundle(
             if (viewRules.isEmpty() && dialogRules.isEmpty()) return null
             return AppEntry(
                 packageName = packageName,
-                label = RuleMirror.loadAppLabel(context, packageName),
+                label = RuleMirrorStore.loadAppLabel(context, packageName),
                 viewRules = viewRules,
                 dialogRules = dialogRules,
             )

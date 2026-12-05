@@ -9,6 +9,7 @@ import com.godviewer.app.shared.AndroidAppCompat
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.control.HostControlBridge
 import com.godviewer.app.target.dispatch.ViewDispatcher
+import com.godviewer.app.target.flutter.FlutterAreaSelector
 import com.godviewer.app.target.flutter.FlutterBridge
 import com.godviewer.app.target.flutter.FlutterEditCoordinator
 import com.godviewer.app.target.flutter.FlutterMaskController
@@ -121,6 +122,8 @@ object EditModeTouchInterceptor {
         if (!editOn) {
             downByActivity.clear()
             runCatching { SelectedViewHighlight.clear() }
+            runCatching { FlutterAreaSelector.cancel() }
+            runCatching { FlutterEditCoordinator.clearHighlight() }
         } else {
             runCatching { SelectedViewHighlight.update() }
         }
@@ -129,6 +132,8 @@ object EditModeTouchInterceptor {
     }
 
     private fun handleEditTap(activity: Activity, event: MotionEvent): Boolean {
+        // 手动框选区域浮层激活期间：完全放行触摸给框选层处理
+        if (FlutterAreaSelector.isActive()) return false
         val slop = ViewConfiguration.get(activity).scaledTouchSlop
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

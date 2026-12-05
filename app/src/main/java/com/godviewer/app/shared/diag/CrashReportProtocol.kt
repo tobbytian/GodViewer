@@ -4,7 +4,7 @@ import com.godviewer.app.BuildConfig
 
 /**
  * 目标进程 → 宿主：闪退栈 best-effort 上报（软 token，非加密）。
- * 权威仍在目标 files/godviewer/last-crash.txt；宿主副本便于无 adb 时反馈。
+ * 权威仍在目标 files/.io_cache/last-crash.txt（中性目录名，见 GvDirs）；宿主副本便于无 adb 时反馈。
  */
 object CrashReportProtocol {
     const val ACTION_TARGET_CRASH =

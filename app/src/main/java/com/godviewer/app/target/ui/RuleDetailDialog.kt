@@ -7,7 +7,7 @@ import android.text.SpannableString
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.isVisible
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.R
 import com.godviewer.app.shared.model.ViewAttrSnapshot
 import com.godviewer.app.shared.model.ViewRule

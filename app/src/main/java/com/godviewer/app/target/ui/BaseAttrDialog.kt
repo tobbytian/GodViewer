@@ -174,6 +174,17 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
         }.onFailure { GvLog.w(TAG, "repeatable toast failed", it) }
     }
 
+    /** 控件已脱离界面或窗口暂不支持时的用户提示 */
+    private fun toastRuleUnavailable() {
+        runCatching {
+            Toast.makeText(
+                context,
+                moduleRes.getString(R.string.view_rule_unavailable),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }.onFailure { GvLog.w(TAG, "rule unavailable toast failed", it) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
@@ -271,7 +282,7 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
         }
         binding.applyButton.setOnClickListener {
             if (pendingRule == null) {
-                Toast.makeText(context, moduleRes.getString(R.string.view_rule_unavailable), Toast.LENGTH_SHORT).show()
+                toastRuleUnavailable()
                 return@setOnClickListener
             }
             GvLog.d(
@@ -301,8 +312,12 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
                 }
                 GvLog.d(TAG, "hide clicked view=${itemView.javaClass.name} key=${rule.key()}")
             } else {
-                GvLog.w(TAG, "hide skipped: no pending rule view=${itemView.javaClass.name}")
-                Toast.makeText(context, moduleRes.getString(R.string.view_rule_unavailable), Toast.LENGTH_SHORT).show()
+                GvLog.w(
+                    TAG,
+                    "hide skipped: no pending rule view=${itemView.javaClass.name} " +
+                        "root=${itemView.rootView?.javaClass?.name}",
+                )
+                toastRuleUnavailable()
                 return@setOnClickListener
             }
             // 隐藏后立刻取消高亮，等下一次点击再亮

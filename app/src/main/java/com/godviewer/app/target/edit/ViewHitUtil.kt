@@ -4,7 +4,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.target.util.getObjectField
 
 /**
@@ -133,7 +133,7 @@ object ViewHitUtil {
     fun isGodViewerUi(view: View): Boolean {
         var cur: View? = view
         while (cur != null) {
-            if (cur.tag == com.godviewer.app.IGNORE_HOOK) return true
+            if (cur.tag == com.godviewer.app.shared.IGNORE_HOOK) return true
             cur = cur.parent as? View
         }
         return false

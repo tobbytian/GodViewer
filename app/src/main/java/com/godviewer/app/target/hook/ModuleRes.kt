@@ -21,6 +21,12 @@ object ModuleRes {
     lateinit var moduleRes: Resources
         private set
 
+    /** 模块自身 nativeLibraryDir（供 ShadowHook 等实验性 Native 库按绝对路径 System.load） */
+    @JvmStatic
+    @Volatile
+    var moduleNativeLibDir: String? = null
+        private set
+
     @JvmStatic
     fun isModuleResReady(): Boolean = this::moduleRes.isInitialized
 
@@ -28,6 +34,9 @@ object ModuleRes {
     @JvmStatic
     @Synchronized
     fun ensureCreated(appInfo: ApplicationInfo?): Boolean {
+        if (!appInfo?.nativeLibraryDir.isNullOrBlank()) {
+            moduleNativeLibDir = appInfo?.nativeLibraryDir
+        }
         if (isModuleResReady()) return true
         val apkPath = appInfo?.sourceDir
         if (apkPath.isNullOrBlank()) {

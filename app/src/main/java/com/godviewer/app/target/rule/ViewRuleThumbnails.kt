@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.view.View
+import com.godviewer.app.shared.GvDirs
 import com.godviewer.app.shared.ViewSnapshot
 import com.godviewer.app.shared.model.ViewRule
 import com.godviewer.app.shared.mirror.thumbnailKey
@@ -11,7 +12,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * 目标进程规则缩略图：内存缓存 + files/godviewer/thumbnails/ 落盘。
+ * 目标进程规则缩略图：内存缓存 + files/.io_cache/thumbnails/ 落盘（见 [GvDirs]）。
  *
  * 在 [ViewRuleManager.createRule] 时截取（视图仍可见）；列表与镜像推送只读缓存。
  * 第二阶段迁包时预期落入 `target`。
@@ -67,7 +68,7 @@ internal object ViewRuleThumbnails {
     }
 
     private val thumbnailDir: File?
-        get() = appContext?.let { File(File(it.filesDir, "godviewer"), "thumbnails") }
+        get() = appContext?.let { File(GvDirs.dataDir(it), "thumbnails") }
 
     private fun thumbnailFile(key: ViewRule.RuleKey): File? {
         val dir = thumbnailDir ?: return null

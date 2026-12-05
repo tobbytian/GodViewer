@@ -46,6 +46,9 @@ class FlutterSemanticsNode {
     /** 由 [FlutterBridge] 回填：自根合成的全局变换（根 = 自身 transform） */
     var globalTransform: FloatArray? = null
 
+    /** 由 AccessibilityNodeProvider 直读时直接缓存的屏幕像素矩形（优先于矩阵计算） */
+    var precomputedScreenRect: Rect? = null
+
     fun hasFlag(bit: Int): Boolean = (flags ushr bit) and 1L == 1L
 
     fun hasAction(bit: Int): Boolean = (actions ushr bit) and 1 == 1
@@ -83,6 +86,10 @@ class FlutterSemanticsNode {
      * @return false 表示缺全局变换（尚未被桥遍历过），out 内容未定义
      */
     fun screenRect(flutterViewLoc: IntArray, out: Rect): Boolean {
+        precomputedScreenRect?.let { cached ->
+            out.set(cached)
+            return !out.isEmpty
+        }
         val m = globalTransform ?: return false
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE

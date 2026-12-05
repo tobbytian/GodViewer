@@ -1,8 +1,9 @@
 package com.godviewer.app.target.rule
 
 import android.app.Application
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.target.mirror.RuleMirrorPush
 import com.godviewer.app.shared.AndroidAppCompat
+import com.godviewer.app.shared.GvDirs
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.model.DialogRule
 import com.google.gson.Gson
@@ -13,7 +14,8 @@ import java.util.concurrent.Executors
 
 /**
  * 弹窗规则存储：JSON 文件保存在目标应用自己的数据目录
- * （files/godviewer/dialog_rules.json），独立于冻结的 rules.json schema。
+ * （files/.io_cache/dialog_rules.json，中性目录名防检测，见 [GvDirs]），
+ * 独立于冻结的 rules.json schema。
  *
  * 读写都在被注入的目标进程内完成；[save] / [deleteAll] 成功后 best-effort
  * 回推镜像（与 [RuleStore] 同模式）。损坏时当作无规则，绝不能让目标应用崩溃。
@@ -136,7 +138,7 @@ object DialogRuleStore {
         appContext ?: AndroidAppCompat.currentApplication()?.applicationContext
 
     private fun rulesFile(ctx: android.content.Context): File =
-        File(File(ctx.filesDir, "godviewer"), FILE_NAME)
+        File(GvDirs.dataDir(ctx), FILE_NAME)
 
     /** 磁盘规则 ∪ 内存里尚未落盘的规则（按 key） */
     private fun mergeWithDisk(): List<DialogRule> {
@@ -188,7 +190,7 @@ object DialogRuleStore {
         }
         executor.execute {
             runCatching {
-                RuleMirror.pushFromTarget(
+                RuleMirrorPush.pushFromTarget(
                     ctx,
                     ctx.packageName,
                     com.godviewer.app.target.rule.ViewRuleManager.allRules(),

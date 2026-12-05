@@ -7,8 +7,8 @@ plugins {
 // ---------- 版本 ----------
 // release：固定下面两个常量（发版时手动改）
 // debug：每次 assemble/install/bundle Debug 自动 +1，APK 与 BuildConfig 均为纯数字
-def RELEASE_VERSION_CODE = 15
-def RELEASE_VERSION_NAME = "5.4.4"
+def RELEASE_VERSION_CODE = 14
+def RELEASE_VERSION_NAME = "5.4.3"
 
 def debugVersionFile = file("${projectDir}/debug-version.properties")
 def storedDebugCode = RELEASE_VERSION_CODE
@@ -37,6 +37,10 @@ if (isDebugBuildRequest) {
     println("[GodViewer] debug version -> ${debugVersionCode}")
 }
 
+// 实验开关：开启 ShadowHook Native 编译（需本机安装 Android NDK + CMake）
+// 命令行临时开启：./gradlew assembleDebug -Pgodviewer.enableNativeHook=true
+def enableFlutterNativeHook = (project.findProperty("godviewer.enableNativeHook") ?: "false").toString().toBoolean()
+
 android {
     namespace 'com.godviewer.app'
     compileSdk 37
@@ -50,6 +54,26 @@ android {
         versionName RELEASE_VERSION_NAME
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "ENABLE_FLUTTER_NATIVE_HOOK", String.valueOf(enableFlutterNativeHook))
+
+        if (enableFlutterNativeHook) {
+            ndk {
+                abiFilters 'arm64-v8a'
+            }
+            externalNativeBuild {
+                cmake {
+                    cppFlags '-std=c++17'
+                }
+            }
+        }
+    }
+
+    if (enableFlutterNativeHook) {
+        externalNativeBuild {
+            cmake {
+                path file('src/main/cpp/CMakeLists.txt')
+            }
+        }
     }
 
     buildTypes {
@@ -93,6 +117,7 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+        prefab = enableFlutterNativeHook
     }
 
     // META-INF/xposed 元数据必须完整进 APK（java_init.list / module.prop / scope.list）
@@ -110,6 +135,9 @@ tasks.matching { it.name.contains('AarMetadata') }.configureEach {
 }
 
 dependencies {
+    if (enableFlutterNativeHook) {
+        implementation 'com.bytedance.android:shadowhook:1.0.10'
+    }
     // libxposed API 102：框架运行时提供，绝不打进 APK（compileOnly）
     compileOnly("io.github.libxposed:api:102.0.0")
     // libxposed/service：宿主 App 侧与 LSPosed 管理器通信（激活状态直读），需打进 APK。

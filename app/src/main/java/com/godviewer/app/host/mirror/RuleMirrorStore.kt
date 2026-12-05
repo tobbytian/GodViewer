@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.util.LruCache
+import com.godviewer.app.shared.GvJson
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.mirror.MirrorFile
 import com.godviewer.app.shared.mirror.MirroredPackage
@@ -16,18 +18,27 @@ import com.godviewer.app.shared.mirror.sanitizeMirrorPackageName
 import com.godviewer.app.shared.model.DialogRule
 import com.godviewer.app.shared.model.ViewRule
 import com.google.gson.Gson
-import com.google.gson.GsonBuilder
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * 宿主进程：接收镜像 JSON 后落盘，并提供列表/详情读取。
- *
- * 第二阶段迁包时预期落入 `host` 侧。
+ * 宿主进程：接收镜像 JSON 后落盘，并提供列表/详情读取（带缩略图内存缓存）。
  */
 internal object RuleMirrorStore {
     private const val TAG = "Mirror"
-    private val gson: Gson = GsonBuilder().create()
+    private val gson: Gson get() = GvJson.gson
+
+    /** 缩略图内存缓存（4 MB 上限），避免列表滚动/多选刷新在主线程反复 BitmapFactory.decodeFile */
+    private val thumbCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    }
+
+    private fun invalidateThumbCache(pkg: String) {
+        val prefix = "$pkg/"
+        thumbCache.snapshot().keys
+            .filter { it.startsWith(prefix) }
+            .forEach { thumbCache.remove(it) }
+    }
 
     fun writeMirror(context: Context, packageName: String, json: String): Boolean {
         val safePkg = sanitizeMirrorPackageName(packageName) ?: return false
@@ -48,6 +59,7 @@ internal object RuleMirrorStore {
                 if (dir.exists()) {
                     dir.deleteRecursively()
                 }
+                invalidateThumbCache(pkg)
                 GvLog.d(TAG, "mirror cleared: $pkg")
                 return@runCatching true
             }
@@ -96,6 +108,7 @@ internal object RuleMirrorStore {
                         RuleMirrorCodec.decodeBase64ToFile(b64, File(thumbDir, "$key.png"))
                     }
                 }
+                invalidateThumbCache(pkg)
             }
 
             GvLog.d(
@@ -129,23 +142,18 @@ internal object RuleMirrorStore {
                 if (rules.isEmpty() && dialogRules.isEmpty()) {
                     return@mapNotNull null
                 }
-                // 已卸载的应用：镜像目录残留，不再展示（需 QUERY_ALL_PACKAGES 才能看全）
-                val installed = runCatching { pm.getApplicationInfo(pkg, 0) }.isSuccess
-                if (!installed) return@mapNotNull null
-                val pmLabel = runCatching {
-                    val ai = pm.getApplicationInfo(pkg, 0)
-                    pm.getApplicationLabel(ai).toString()
-                }.getOrNull()
+                // 已卸载的应用：镜像目录残留，不再展示（需 QUERY_ALL_PACKAGES 才能看全）；
+                // 单次取 ApplicationInfo 复用给 label 与 system 判断
+                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                    ?: return@mapNotNull null
+                val pmLabel = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrNull()
                 val label = pmLabel
                     ?: mirror?.appLabel?.takeIf { it.isNotBlank() }
                     ?: pkg
                 val pmIcon = runCatching { pm.getApplicationIcon(pkg) }.getOrNull()
                 val fileIcon = loadIconDrawable(context, dir)
                 val icon = pmIcon ?: fileIcon
-                val isSystem = runCatching {
-                    val ai = pm.getApplicationInfo(pkg, 0)
-                    (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                }.getOrDefault(false)
+                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 MirroredPackage(
                     packageName = pkg,
                     label = label,
@@ -214,12 +222,17 @@ internal object RuleMirrorStore {
     fun loadThumbnail(context: Context, packageName: String, rule: ViewRule): Bitmap? {
         val safePkg = sanitizeMirrorPackageName(packageName) ?: return null
         val key = mirrorThumbnailKey(rule)
+        val cacheKey = "$safePkg/$key"
+        thumbCache.get(cacheKey)?.let { return it }
         val file = File(
             File(packageDir(context, safePkg), RuleMirrorProtocol.THUMB_DIR),
             "$key.png",
         )
         if (!file.exists()) return null
-        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            ?: return null
+        thumbCache.put(cacheKey, bmp)
+        return bmp
     }
 
     fun packageCount(context: Context): Int = listPackages(context).size

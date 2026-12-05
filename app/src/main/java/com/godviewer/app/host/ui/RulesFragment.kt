@@ -12,7 +12,7 @@ import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.godviewer.app.R
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.host.RuleMirrorDetailActivity
 import com.godviewer.app.host.control.PendingCommandStore
 import com.godviewer.app.host.io.RuleBundle
@@ -127,7 +127,7 @@ class RulesFragment : Fragment() {
     private fun refreshList() {
         val binding = _binding ?: return
         val ctx = context ?: return
-        val items = RuleMirror.listPackages(ctx)
+        val items = RuleMirrorStore.listPackages(ctx)
         adapter.submit(items)
         binding.emptyView.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
     }
@@ -152,7 +152,7 @@ class RulesFragment : Fragment() {
     private fun onExportClicked() {
         val ctx = context ?: return
         // 打开选项即请求各目标补推镜像：用户选路径/确认期间若目标存活，导出更完整
-        RuleMirror.listPackages(ctx).forEach {
+        RuleMirrorStore.listPackages(ctx).forEach {
             HostControlBridge.requestMirrorPush(ctx, it.packageName)
         }
         RuleTransferUi.showExportOptions(

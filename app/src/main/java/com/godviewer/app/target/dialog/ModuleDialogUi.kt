@@ -9,7 +9,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.LayoutRes
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.target.hook.ModuleRes
 import com.godviewer.app.target.hook.ModuleRes.moduleRes

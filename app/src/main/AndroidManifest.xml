@@ -98,11 +98,6 @@
             android:parentActivityName=".host.MainActivity" />
 
         <activity
-            android:name=".host.RuleMirrorListActivity"
-            android:exported="false"
-            android:parentActivityName=".host.MainActivity" />
-
-        <activity
             android:name=".host.RuleMirrorDetailActivity"
             android:exported="false"
             android:parentActivityName=".host.MainActivity" />

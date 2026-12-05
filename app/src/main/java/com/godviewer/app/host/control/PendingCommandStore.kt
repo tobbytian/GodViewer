@@ -3,7 +3,7 @@ package com.godviewer.app.host.control
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.control.HostControlBridge
 import com.godviewer.app.shared.model.DialogRule
@@ -241,17 +241,17 @@ object PendingCommandStore {
         return runCatching {
             when (command.action) {
                 HostControlBridge.ACTION_DELETE_ALL_RULES ->
-                    RuleMirror.loadRules(context, packageName).isEmpty() &&
-                        RuleMirror.loadDialogRules(context, packageName).isEmpty()
+                    RuleMirrorStore.loadRules(context, packageName).isEmpty() &&
+                        RuleMirrorStore.loadDialogRules(context, packageName).isEmpty()
 
                 HostControlBridge.ACTION_DELETE_RULES -> {
-                    val mirrorKeys = RuleMirror.loadRules(context, packageName)
+                    val mirrorKeys = RuleMirrorStore.loadRules(context, packageName)
                         .mapTo(HashSet()) { it.key() }
                     command.rules.none { it.key() in mirrorKeys }
                 }
 
                 HostControlBridge.ACTION_DELETE_DIALOG_RULES -> {
-                    val mirrorKeys = RuleMirror.loadDialogRules(context, packageName)
+                    val mirrorKeys = RuleMirrorStore.loadDialogRules(context, packageName)
                         .mapTo(HashSet()) { it.key() }
                     command.dialogRules.none { it.key() in mirrorKeys }
                 }
@@ -260,23 +260,23 @@ object PendingCommandStore {
                 HostControlBridge.ACTION_IMPORT_RULES,
                 -> {
                     if (command.rules.isNotEmpty()) {
-                        val byKey = RuleMirror.loadRules(context, packageName)
+                        val byKey = RuleMirrorStore.loadRules(context, packageName)
                             .associateBy { it.key() }
                         if (command.rules.any { byKey[it.key()] != it }) return false
                     }
                     if (command.dialogRules.isNotEmpty()) {
-                        val mirrorDialogs = RuleMirror.loadDialogRules(context, packageName)
+                        val mirrorDialogs = RuleMirrorStore.loadDialogRules(context, packageName)
                             .mapTo(HashSet()) { it.key() }
                         if (command.dialogRules.any { it.key() !in mirrorDialogs }) return false
                     }
                     // 覆盖导入要求镜像 key 集与下发 key 集全等（先清空再合并，
                     // 镜像里不应残留旧 key、也不应缺新 key）
                     if (command.overwrite) {
-                        val mirrorViewKeys = RuleMirror.loadRules(context, packageName)
+                        val mirrorViewKeys = RuleMirrorStore.loadRules(context, packageName)
                             .mapTo(HashSet()) { it.key() }
                         val wantViewKeys = command.rules.mapTo(HashSet()) { it.key() }
                         if (mirrorViewKeys != wantViewKeys) return false
-                        val mirrorDialogKeys = RuleMirror.loadDialogRules(context, packageName)
+                        val mirrorDialogKeys = RuleMirrorStore.loadDialogRules(context, packageName)
                             .mapTo(HashSet()) { it.key() }
                         val wantDialogKeys = command.dialogRules.mapTo(HashSet()) { it.key() }
                         if (mirrorDialogKeys != wantDialogKeys) return false

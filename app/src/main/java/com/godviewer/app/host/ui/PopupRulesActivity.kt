@@ -13,7 +13,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.godviewer.app.R
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.databinding.ActivityPopupRulesBinding
 import com.godviewer.app.databinding.ItemPopupRuleBinding
 import com.godviewer.app.databinding.ItemSectionHeaderBinding
@@ -53,7 +53,7 @@ class PopupRulesActivity : HostActivity() {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
         filterPackage = intent.getStringExtra(EXTRA_PACKAGE)
-        filterPackage?.let { binding.toolbar.title = RuleMirror.loadAppLabel(this, it) }
+        filterPackage?.let { binding.toolbar.title = RuleMirrorStore.loadAppLabel(this, it) }
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.toolbar.inflateMenu(R.menu.menu_popup_rules)
         // 新建只在单应用过滤模式下开放（需要确定的包名与已安装版本号）
@@ -83,10 +83,10 @@ class PopupRulesActivity : HostActivity() {
     private fun reload() {
         val filter = filterPackage
         val rows = buildList {
-            val packages = RuleMirror.listPackages(this@PopupRulesActivity)
+            val packages = RuleMirrorStore.listPackages(this@PopupRulesActivity)
                 .filter { filter == null || it.packageName == filter }
             for (pkg in packages) {
-                val mirror = RuleMirror.loadDialogRules(this@PopupRulesActivity, pkg.packageName)
+                val mirror = RuleMirrorStore.loadDialogRules(this@PopupRulesActivity, pkg.packageName)
                 val mirrorKeys = mirror.mapTo(HashSet()) { it.key() }
                 val deleteKeys = PendingCommandStore
                     .pendingDialogDeleteKeys(this@PopupRulesActivity, pkg.packageName)

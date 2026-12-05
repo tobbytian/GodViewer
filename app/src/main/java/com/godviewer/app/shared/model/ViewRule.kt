@@ -77,7 +77,7 @@ data class ViewRule(
     @SerializedName("window_key")
     val windowKey: String? = null
 ) {
-    /** 视图唯一键：同一 Activity 内 depth 路径 + 视图类名 */
+    /** 视图唯一键：同一 Activity（或独立窗口）内 depth 路径 + 视图类名 */
     data class RuleKey(
         val activityClass: String,
         val depth: List<Int>,

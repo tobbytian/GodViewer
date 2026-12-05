@@ -1,6 +1,7 @@
 package com.godviewer.app.shared.entry
 
 import android.content.Context
+import com.godviewer.app.shared.GvDirs
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.control.HostControlBridge
 
@@ -199,7 +200,7 @@ object PopupIntercept {
      * MMKV，Application.onCreate 里读 SP 拿到的是空值，每次冷启动都当作「开关关闭」。
      */
     private fun cacheFile(context: Context): java.io.File =
-        java.io.File(java.io.File(context.applicationContext.filesDir, "godviewer"), CACHE_FILE)
+        java.io.File(GvDirs.dataDir(context), CACHE_FILE)
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

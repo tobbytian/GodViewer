@@ -14,7 +14,7 @@ import com.godviewer.app.R
 import com.godviewer.app.host.prefs.HostPrefs
 import com.godviewer.app.shared.GITHUB_LATEST_RELEASE_API
 import com.godviewer.app.shared.GITHUB_RELEASES_PAGE_URL
-import com.google.gson.Gson
+import com.godviewer.app.shared.GvJson
 import com.google.gson.annotations.SerializedName
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -35,7 +35,7 @@ object UpdateChecker {
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val checking = AtomicBoolean(false)
-    private val gson = Gson()
+    private val gson = GvJson.gson
 
     data class ReleaseInfo(
         val tagName: String,

@@ -2,7 +2,7 @@ package com.godviewer.app.host.control
 
 import android.content.Context
 import com.godviewer.app.shared.GvLog
-import com.google.gson.Gson
+import com.godviewer.app.shared.GvJson
 import com.google.gson.annotations.SerializedName
 import java.io.File
 
@@ -27,7 +27,7 @@ object PopupLogStore {
         @SerializedName("entries") val entries: List<Entry> = emptyList(),
     )
 
-    private val gson = Gson()
+    private val gson = GvJson.gson
 
     @Synchronized
     fun add(context: Context, entry: Entry) {

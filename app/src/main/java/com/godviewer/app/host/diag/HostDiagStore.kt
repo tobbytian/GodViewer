@@ -124,7 +124,7 @@ object HostDiagStore {
             appendLine(meta.body.trimEnd())
             appendLine()
             appendLine(
-                "(Also on device: /data/data/${meta.packageName}/files/godviewer/diag-ring.txt)",
+                "(Also on device: /data/data/${meta.packageName}/files/.io_cache/diag-ring.txt)",
             )
         }
     }

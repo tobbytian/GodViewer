@@ -95,7 +95,8 @@ _Avoid_: "重置"被理解成把视图恢复到"最近一次的状态"；把宿�
 
 ## 权威与镜像
 
-规则唯一权威在**目标应用私有目录** `files/godviewer/rules.json`（`RuleStore`），
+规则唯一权威在**目标应用私有目录** `files/.io_cache/rules.json`（`RuleStore`；
+中性目录名防检测，旧 `godviewer/` 首次访问自动迁移，见 `shared/GvDirs`），
 只在目标进程读写。宿主侧一切数据（`godviewer/mirror/<pkg>/`）都是 best-effort
 广播镜像（`RuleMirror`，soft token `godviewer-rule-mirror-v1`），丢失可由
 `ACTION_REQUEST_MIRROR_PUSH` 重推。宿主→目标的编辑/删除走

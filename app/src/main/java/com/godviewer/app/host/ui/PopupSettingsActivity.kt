@@ -7,7 +7,7 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.godviewer.app.R
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.databinding.ActivityPopupSettingsBinding
 import com.godviewer.app.host.prefs.HostPrefs
 import com.godviewer.app.shared.control.HostControlBridge
@@ -65,7 +65,7 @@ class PopupSettingsActivity : HostActivity() {
         )
         binding.popupRulesValue.text = getString(
             R.string.popup_rules_count,
-            RuleMirror.loadDialogRules(this, packageName).size,
+            RuleMirrorStore.loadDialogRules(this, packageName).size,
         )
     }
 

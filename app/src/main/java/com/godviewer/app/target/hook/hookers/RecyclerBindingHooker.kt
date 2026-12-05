@@ -52,6 +52,7 @@ object RecyclerBindingHooker {
     private val installedLoaders = WeakHashMap<ClassLoader, Boolean>()
 
     /** install 成功时缓存的反射类（refreshBoundItems 复用，免重复解析） */
+    private var recyclerViewClass: Class<*>? = null
     private var adapterClass: Class<*>? = null
     private var holderClass: Class<*>? = null
 
@@ -73,6 +74,9 @@ object RecyclerBindingHooker {
         if (!hasRepeatableRules() && !EditMode.isEnabled()) {
             return
         }
+        val rvClass = runCatching {
+            Class.forName("androidx.recyclerview.widget.RecyclerView", false, loader)
+        }.getOrNull()
         val adapterClass = runCatching {
             Class.forName("androidx.recyclerview.widget.RecyclerView\$Adapter", false, loader)
         }.getOrNull() ?: return
@@ -109,6 +113,7 @@ object RecyclerBindingHooker {
 
         if (bindInstalled && recycleInstalled) {
             synchronized(installedLoaders) { installedLoaders[loader] = true }
+            this.recyclerViewClass = rvClass
             this.adapterClass = adapterClass
             this.holderClass = holderClass
             // 对账器让位信号（状态住 ViewRuleApplier，避免 rule → hook 反向依赖）
@@ -219,7 +224,7 @@ object RecyclerBindingHooker {
      */
     private fun refreshBoundItems(activity: Activity) {
         if (!ViewRuleApplier.bindHookActive) return
-        val rvClass = adapterClass ?: return
+        val rvClass = recyclerViewClass ?: return
         if (holderClass == null) return
         val getChildViewHolder = runCatching {
             rvClass.getMethod("getChildViewHolder", View::class.java)
@@ -233,8 +238,16 @@ object RecyclerBindingHooker {
                         val holder = runCatching { getChildViewHolder.invoke(view, child) }
                             .getOrNull()
                         if (holder != null) {
-                            onBeforeBind(holder)
-                            onAfterBind(holder)
+                            val existing = bindings[holder]
+                            if (existing != null && existing.active) {
+                                // 保留已有 token 与每视图基线：换值时 applyRepeatable 会先按基线还原再写新值
+                                if (existing.viewType < 0) existing.viewType = holderViewType(holder)
+                                existing.itemRoot = WeakReference(child)
+                                applyForToken(existing, child)
+                            } else {
+                                onBeforeBind(holder)
+                                onAfterBind(holder)
+                            }
                         }
                         // 嵌套 RecyclerView（卡片内嵌列表）同样刷新
                         walk(child)

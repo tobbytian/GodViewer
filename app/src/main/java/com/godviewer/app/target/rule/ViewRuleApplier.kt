@@ -27,14 +27,22 @@ internal object ViewRuleApplier {
     /** 已应用图片的规则键 -> URL */
     private val appliedImages = HashMap<ViewRule.RuleKey, String>()
 
-    /** repeatable 已应用登记：视图 -> 规则键（弱引用，随视图回收自动清理） */
-    private val appliedRepeatable = WeakHashMap<View, ViewRule.RuleKey>()
+    /**
+     * 单个视图上的 repeatable 应用状态（合并原 5 个并行 WeakHashMap，消除漏清与锁不一致）。
+     *
+     * @property epoch [EPOCH_RECONCILER] = 布局期对账器；> 0 = [RecyclerBindingHooker] 绑定代次
+     * @property changedMask 应用时规则声明的 changed* 掩码（还原只碰规则声明过的属性）
+     */
+    private data class RepeatableState(
+        val ruleKey: ViewRule.RuleKey,
+        val baseline: ViewAttrSnapshot,
+        val timestamp: Long,
+        val changedMask: Int,
+        var epoch: Long,
+    )
 
-    /** repeatable 应用前各视图自身的基线快照 */
-    private val repeatableBaselines = WeakHashMap<View, ViewAttrSnapshot>()
-
-    /** repeatable 视图 -> 应用时的规则 timestamp（幂等与"换值重应用"判断） */
-    private val appliedTimestamps = WeakHashMap<View, Long>()
+    /** repeatable 已应用登记：视图 -> 状态对象（弱引用，随视图回收自动清理；统一 synchronized 访问） */
+    private val repeatableStates = WeakHashMap<View, RepeatableState>()
 
     // ---------- 错杀防线：还原只碰规则声明过（changed*）的属性 ----------
     // 列表项会被宿主持续重写内容：还原若把整个基线盖回去，会把基线里的旧文本
@@ -49,9 +57,6 @@ internal object ViewRuleApplier {
     private const val MASK_HINT = 1 shl 5
     private const val MASK_IMAGE = 1 shl 6
 
-    /** repeatable 视图 -> 应用时规则声明的 changed* 掩码 */
-    private val repeatableChangedMasks = WeakHashMap<View, Int>()
-
     private fun changedMaskOf(rule: ViewRule): Int {
         var mask = 0
         if (rule.changedSize) mask = mask or MASK_SIZE
@@ -63,16 +68,6 @@ internal object ViewRuleApplier {
         if (rule.changedImage) mask = mask or MASK_IMAGE
         return mask
     }
-
-    /**
-     * repeatable 视图 -> 应用时的绑定代次（epoch）。
-     *
-     * [EPOCH_RECONCILER] = 布局期对账器（RepeatableRuleReconciler，ListView 等无
-     * bind hook 场景）所属；> 0 = [RecyclerBindingHooker] 的某次 ViewHolder 绑定
-     * 所属。epoch 隔离两个写者的效果所有权：hook 的 discard/revoke 按 epoch 过滤，
-     * 不会触碰对账器的登记项；对账器跳过 hook 管辖的 RecyclerView 子树。
-     */
-    private val appliedEpochs = WeakHashMap<View, Long>()
 
     /** 对账器命名空间的 epoch（hook 路径从 1 起自增） */
     const val EPOCH_RECONCILER = 0L
@@ -243,27 +238,31 @@ internal object ViewRuleApplier {
     fun applyRepeatable(view: View, rule: ViewRule, epoch: Long = EPOCH_RECONCILER): Boolean {
         return runCatching {
             val key = rule.key()
-            val existing = appliedRepeatable[view]
-            if (existing != null && existing != key) {
+            val existing = synchronized(repeatableStates) { repeatableStates[view] }
+            if (existing != null && existing.ruleKey != key) {
                 return false
             }
-            if (existing == key && appliedTimestamps[view] == rule.timestamp) {
+            if (existing != null && existing.timestamp == rule.timestamp) {
                 // 同规则同值已应用（bind 路径 attach 恢复高频进入）：仍补记 epoch，
                 // 覆盖跨 epoch 复用同一视图但内容未变的场景
-                appliedEpochs[view] = epoch
+                synchronized(repeatableStates) { existing.epoch = epoch }
                 return false
             }
-            if (existing == key) {
+            if (existing != null) {
                 // 同规则换值：先按基线还原旧效果，避免旧 modified 残留
                 restoreFromBaseline(view)
             }
-            if (repeatableBaselines[view] == null) {
-                repeatableBaselines[view] = captureSnapshot(view)
+            val baseline = synchronized(repeatableStates) { repeatableStates[view]?.baseline }
+                ?: captureSnapshot(view)
+            synchronized(repeatableStates) {
+                repeatableStates[view] = RepeatableState(
+                    ruleKey = key,
+                    baseline = baseline,
+                    timestamp = rule.timestamp,
+                    changedMask = changedMaskOf(rule),
+                    epoch = epoch,
+                )
             }
-            appliedRepeatable[view] = key
-            appliedTimestamps[view] = rule.timestamp
-            appliedEpochs[view] = epoch
-            repeatableChangedMasks[view] = changedMaskOf(rule)
             // appliedImages 去重按规则键记账，repeatable 一键多视图会被去重误跳过，
             // 图片规则逐视图强制重新 enqueue
             if (rule.changedImage) {
@@ -285,13 +284,12 @@ internal object ViewRuleApplier {
      * 与 [revokeRepeatableByEpoch] 的区别：后者用于回收/分离边界，需还原基线。
      */
     fun discardRepeatableByEpoch(itemRoot: View, epoch: Long) {
-        for (view in repeatableViewsInSubtree(itemRoot)) {
-            if (appliedEpochs[view] != epoch) continue
-            runCatching {
-                repeatableBaselines.remove(view)
-                appliedRepeatable.remove(view)
-                appliedTimestamps.remove(view)
-                appliedEpochs.remove(view)
+        val views = repeatableViewsInSubtree(itemRoot)
+        synchronized(repeatableStates) {
+            for (view in views) {
+                if (repeatableStates[view]?.epoch == epoch) {
+                    repeatableStates.remove(view)
+                }
             }
         }
     }
@@ -303,32 +301,36 @@ internal object ViewRuleApplier {
      */
     fun revokeRepeatableByEpoch(itemRoot: View, epoch: Long) {
         for (view in repeatableViewsInSubtree(itemRoot)) {
-            if (appliedEpochs[view] != epoch) continue
-            restoreRepeatable(view, appliedRepeatable[view] ?: continue)
+            val state = synchronized(repeatableStates) { repeatableStates[view] } ?: continue
+            if (state.epoch != epoch) continue
+            restoreRepeatable(view, state.ruleKey)
         }
     }
 
     /** [root] 子树内已在 repeatable 登记表中的视图（item 子树很小，直接递归） */
     private fun repeatableViewsInSubtree(root: View): List<View> {
         val out = ArrayList<View>()
-        fun collect(view: View) {
-            if (appliedRepeatable.containsKey(view)) {
-                out.add(view)
-            }
-            if (view is ViewGroup) {
-                for (i in 0 until view.childCount) {
-                    collect(view.getChildAt(i))
+        synchronized(repeatableStates) {
+            fun collect(view: View) {
+                if (repeatableStates.containsKey(view)) {
+                    out.add(view)
+                }
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        collect(view.getChildAt(i))
+                    }
                 }
             }
+            runCatching { collect(root) }
         }
-        runCatching { collect(root) }
         return out
     }
 
     /** 把 repeatable 规则在 [view] 上的效果按其自身基线还原（未登记时为 no-op） */
     fun restoreRepeatable(view: View, ruleKey: ViewRule.RuleKey) {
         runCatching {
-            if (appliedRepeatable[view] != ruleKey) return
+            val current = synchronized(repeatableStates) { repeatableStates[view]?.ruleKey }
+            if (current != ruleKey) return
             restoreFromBaseline(view)
         }.onFailure {
             GvLog.w(TAG, "restoreRepeatable failed key=$ruleKey view=${view.javaClass.name}", it)
@@ -337,18 +339,19 @@ internal object ViewRuleApplier {
 
     /** 当前登记在该规则键下的全部视图（快照，可安全边遍历边还原） */
     fun appliedViewsOf(ruleKey: ViewRule.RuleKey): List<View> {
-        return synchronized(appliedRepeatable) {
-            appliedRepeatable.entries.filter { it.value == ruleKey }.map { it.key }
+        return synchronized(repeatableStates) {
+            repeatableStates.entries.filter { it.value.ruleKey == ruleKey }.map { it.key }
         }
     }
 
     /** 视图当前登记的绑定代次；未登记返回 [Long.MIN_VALUE] */
-    fun epochOf(view: View): Long = appliedEpochs[view] ?: Long.MIN_VALUE
+    fun epochOf(view: View): Long =
+        synchronized(repeatableStates) { repeatableStates[view]?.epoch ?: Long.MIN_VALUE }
 
     /** 全部 repeatable 登记项的快照（对账遍历用） */
     fun appliedRepeatableEntries(): List<Pair<View, ViewRule.RuleKey>> {
-        return synchronized(appliedRepeatable) {
-            appliedRepeatable.entries.map { it.key to it.value }
+        return synchronized(repeatableStates) {
+            repeatableStates.entries.map { it.key to it.value.ruleKey }
         }
     }
 
@@ -357,22 +360,15 @@ internal object ViewRuleApplier {
      * （如进程级清理），否则基线丢失、已应用效果无法还原。
      */
     fun clearRepeatableState() {
-        synchronized(appliedRepeatable) {
-            appliedRepeatable.clear()
-            repeatableBaselines.clear()
-            appliedTimestamps.clear()
-            appliedEpochs.clear()
-            repeatableChangedMasks.clear()
+        synchronized(repeatableStates) {
+            repeatableStates.clear()
         }
     }
 
     private fun restoreFromBaseline(view: View) {
-        val baseline = repeatableBaselines.remove(view)
-        appliedRepeatable.remove(view)
-        appliedTimestamps.remove(view)
-        appliedEpochs.remove(view)
-        val mask = repeatableChangedMasks.remove(view) ?: -1
-        if (baseline == null) return
+        val state = synchronized(repeatableStates) { repeatableStates.remove(view) } ?: return
+        val baseline = state.baseline
+        val mask = state.changedMask
         // 错杀防线：只还原规则声明过的属性；宿主自己写入的内容（如 rebind 后的
         // 新文本）不属于规则，绝不回写。掩码缺失（理论不可达，登记即有掩码）时
         // 退回全量还原保底。

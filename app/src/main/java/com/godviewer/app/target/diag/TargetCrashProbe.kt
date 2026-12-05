@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Process
 import com.godviewer.app.BuildConfig
+import com.godviewer.app.shared.GvDirs
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.diag.CrashReportProtocol
 import com.godviewer.app.shared.diag.DiagBuffer
@@ -27,7 +28,6 @@ import java.util.Locale
  */
 object TargetCrashProbe {
     private const val TAG = "Diag"
-    private const val DIR_NAME = "godviewer"
     private const val FILE_BOOT = "boot-diag.txt"
     private const val FILE_CRASH = "last-crash.txt"
     private const val FILE_RING = "diag-ring.txt"
@@ -185,7 +185,7 @@ object TargetCrashProbe {
         val text = buildSnapshot(app, kind = "boot")
         writeFile(app, FILE_BOOT, text)
         flushRing(app)
-        GvLog.i(TAG, "boot diag written filesDir/$DIR_NAME/$FILE_BOOT")
+        GvLog.i(TAG, "boot diag written ${GvDirs.dataDir(app)}/$FILE_BOOT")
         GvLog.i(TAG, summarizeState(app))
         // 启动后立刻把全量 ring 推宿主，方便未闪退也能在设置里复制
         pushDiagToHost(app, stage = "boot", force = true)
@@ -269,7 +269,7 @@ object TargetCrashProbe {
 
     private fun writeFile(app: Context, name: String, content: String) {
         runCatching {
-            val dir = File(app.filesDir, DIR_NAME)
+            val dir = GvDirs.dataDir(app)
             if (!dir.exists()) dir.mkdirs()
             File(dir, name).writeText(content)
         }.onFailure {

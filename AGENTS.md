@@ -5,7 +5,9 @@ GodViewer (上帝视角) — an **Xposed / LSPosed** runtime view-debugging tool
 It injects only into **LSPosed-scoped target apps** so the user can touch-select a View, edit
 attributes (size, margin, padding, visibility, TextView text, ImageView URL/scaleType) live,
 and persist JSON rules in the **target app's own data dir**
-(`/data/data/<target>/files/godviewer/rules.json`) that auto-replay after restart.
+(`/data/data/<target>/files/.io_cache/rules.json` — neutral dir name for
+anti-detection, migrated from legacy `godviewer/` on first access via `shared/GvDirs`;
+host-side dirs keep the `godviewer/` naming) that auto-replay after restart.
 Package/namespace: `com.godviewer.app`. License: GPL-3.0. Verified on Android 16 + LSPosed.
 
 User preference: communicate in **中文** unless they write in English.
@@ -23,8 +25,8 @@ User preference: communicate in **中文** unless they write in English.
   `platforms/android-37.0/source.properties` 与 `package.xml` 的 ApiLevel/api-level/
   localPackage path 改成整数 `37` 并建 `platforms/android-37` junction。**sdkmanager
   更新该平台后需重做这三处修改**，否则报 `Failed to find Platform SDK with path: platforms;android-37`。
-- Versioning: release constants live in `app/build.gradle` (`RELEASE_VERSION_CODE = 11`,
-  `RELEASE_VERSION_NAME = "4.3.2"`). Every `assembleDebug`/`installDebug` auto-bumps a local
+- Versioning: release constants live in `app/build.gradle` (`RELEASE_VERSION_CODE = 14`,
+  `RELEASE_VERSION_NAME = "5.4.3"`). Every `assembleDebug`/`installDebug` auto-bumps a local
   counter in `app/debug-version.properties` (gitignored) and overrides the debug APK's
   versionCode/Name to that pure number. Release APK is signed with the **debug keystore** (self-use).
 - Dep quirks (keep as-is): `io.github.libxposed:api:102.0.0` is `compileOnly` (never bundled);
@@ -46,9 +48,8 @@ Logical packages (phase-2):
 | `host/` | Host app process only: `GodViewerApp`, `MainActivity`, mirror Activities, `host/ui/*` fragments, `host/mirror` store, `host/control` notifier + `*Impl` receivers, prefs/entry UI helpers |
 | `target/` | Injected into LSPosed-scoped apps: `target/hook` (entry `GodViewerModule`, META-INF/xposed), `target/rule`, `target/edit`, `target/ui` dialogs, `target/handler`, `target/dialog`, `target/dispatch`, `target/glide`, `target/mirror` push, `target/flutter` (Flutter semantics bridge, branch `feature/flutter-semantics`) |
 | `shared/` | Both sides, no Dialog/Activity/Hooker: `shared/model` (`ViewRule`…), `shared/mirror` protocol/DTO/codec, `shared/control` bridge, `shared/entry` mode keys, `GvLog`/`Hash`/`VeiwUtil`/`ViewSnapshot`/constants |
-| `data/` | **Protocol-frozen FQCNs only**: thin stubs `RuleMirrorReceiver` / `HostControlReceiver` / `HostPrefsProvider` (subclass host `*Impl`) + `RuleMirror` facade API |
+| `data/` | **Protocol-frozen FQCNs only**: thin stubs `RuleMirrorReceiver` / `HostControlReceiver` / `HostPrefsProvider` (subclass host `*Impl`) |
 | `util/` | **Protocol-frozen**: `ModuleStatus` stays at `com.godviewer.app.util.ModuleStatus` (Xposed string + reflection) |
-| root | `LegacyExports.kt` re-exports `IGNORE_HOOK` for historical imports |
 
 Diagnostics: `shared/diag` (protocol + ring buffer), `host/diag` (stores), `target/diag` (probe).
 Host activities extend `host.ui.HostActivity` (applies the `AppLanguage` locale override).
@@ -72,7 +73,7 @@ Dialog/Activity/Hooker).
 | 1 | Same-package responsibility split of large classes (Mirror → Manager → BaseAttr → ModuleDialogUi); thin facades; GvLog on touched paths | **done** |
 | 2 | Move into `com.godviewer.app.host` / `.target` / `.shared`; relocate root Activities & util by role; freeze protocol FQCNs via `data/*` stubs + `util.ModuleStatus` | **done** |
 | 3 | Boundary hygiene: no `shared→host/target`, no `target→host`; `HostPrefsNames` shared keys; `EntryMode` self-contained + host `EntryControlUi` owns notification shape (now `setHostNotification`) | **done** (assembleDebug OK) |
-| 4 | Optional: drop `data.RuleMirror` facade / more call-site cleanup once stable on device | pending |
+| 4 | Drop `data.RuleMirror` facade, `LegacyExports.kt`, and orphan `RuleMirrorListActivity`; call-site cleanup | **done** |
 
 **Frozen FQCNs / strings (do not rename without compatibility):**
 - Manifest: `.data.RuleMirrorReceiver`, `.data.HostControlReceiver`, `.data.HostPrefsProvider`
@@ -173,9 +174,10 @@ Backup before large moves: desktop `GodViewer-backup-pre-optimize-*` +
   `dispatchToPackage` exists because `MainActivity.onResume` clears the "last target" state. The target
   process must be alive (broadcasts to a dead process are silently dropped) — the host re-reads the
   mirror ~1.2 s later and tells the user to open the app if nothing changed.
-- Bottom nav = **Home / Rules / Popups / Settings** (Popups = `host/ui/PopupFragment`: detect +
-  intercept switches, detection window seconds, rules/log/guide rows). The old Guide tab (`GuideFragment`,
-  `fragment_guide.xml`, `nav_guide`, `ic_nav_guide_24`) was removed; don't restore it.
+- Bottom nav = **Home / Rules / Settings** (3 tabs). Popup settings live under per-app rule
+  detail (`PopupSettingsActivity`) and `SettingsFragment` (`PopupRulesActivity` / `PopupLogActivity`).
+  The old Guide tab (`GuideFragment`, `fragment_guide.xml`, `nav_guide`, `ic_nav_guide_24`) and
+  standalone `PopupFragment` tab were removed; don't restore them.
 - Do **not** restore deleted AppList* UI (`AppListActivity` / adapters / layouts).
 - Keep load-bearing misspellings: `PupupWindowHooker.kt`, `VeiwUtil.kt`.
 - Flutter apps（自绘 UI）走 `target/flutter` 语义桥：`FlutterJNI` 类名/JNI 方法名被引擎 C++

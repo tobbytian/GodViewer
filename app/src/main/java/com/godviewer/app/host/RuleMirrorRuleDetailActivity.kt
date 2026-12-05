@@ -12,14 +12,14 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isVisible
 import com.godviewer.app.R
-import com.godviewer.app.data.RuleMirror
+import com.godviewer.app.host.mirror.RuleMirrorStore
 import com.godviewer.app.databinding.ItemDetailRowBinding
 import com.godviewer.app.host.control.PendingCommandStore
 import com.godviewer.app.shared.model.ViewAttrSnapshot
 import com.godviewer.app.shared.model.ViewRule
 import com.godviewer.app.host.ui.ConfirmDialog
 import com.godviewer.app.host.ui.HostActivity
-import com.google.gson.Gson
+import com.godviewer.app.shared.GvJson
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,13 +46,13 @@ class RuleMirrorRuleDetailActivity : HostActivity() {
         if (result.resultCode != RESULT_OK) return@registerForActivityResult
         val json = result.data?.getStringExtra(RuleMirrorRuleEditActivity.EXTRA_RULE_JSON)
         val edited = runCatching {
-            json?.let { Gson().fromJson(it, ViewRule::class.java) }
+            json?.let { GvJson.gson.fromJson(it, ViewRule::class.java) }
         }.getOrNull() ?: return@registerForActivityResult
         rule = edited
         render()
         mainHandler.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
-            val mirrored = RuleMirror.loadRules(this, packageName)
+            val mirrored = RuleMirrorStore.loadRules(this, packageName)
                 .firstOrNull { it.key() == rule.key() }
             if (mirrored == rule) {
                 Toast.makeText(this, R.string.update_rule_done, Toast.LENGTH_SHORT).show()
@@ -69,7 +69,7 @@ class RuleMirrorRuleDetailActivity : HostActivity() {
 
         packageName = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
         val json = intent.getStringExtra(EXTRA_RULE_JSON)
-        val parsed = runCatching { json?.let { Gson().fromJson(it, ViewRule::class.java) } }
+        val parsed = runCatching { json?.let { GvJson.gson.fromJson(it, ViewRule::class.java) } }
             .getOrNull()
         if (parsed == null) {
             finish()
@@ -128,7 +128,7 @@ class RuleMirrorRuleDetailActivity : HostActivity() {
         binding.detailTitle.text = title
         binding.detailActivity.text = rule.activityClass
 
-        val thumb = RuleMirror.loadThumbnail(this, packageName, rule)
+        val thumb = RuleMirrorStore.loadThumbnail(this, packageName, rule)
         if (thumb != null) {
             binding.detailThumb.setImageBitmap(thumb)
             binding.detailThumb.isVisible = true
@@ -148,7 +148,7 @@ class RuleMirrorRuleDetailActivity : HostActivity() {
         editLauncher.launch(
             Intent(this, RuleMirrorRuleEditActivity::class.java)
                 .putExtra(RuleMirrorRuleEditActivity.EXTRA_PACKAGE, packageName)
-                .putExtra(RuleMirrorRuleEditActivity.EXTRA_RULE_JSON, Gson().toJson(rule)),
+                .putExtra(RuleMirrorRuleEditActivity.EXTRA_RULE_JSON, GvJson.gson.toJson(rule)),
         )
     }
 
@@ -258,7 +258,7 @@ class RuleMirrorRuleDetailActivity : HostActivity() {
         // 目标不存活则命令留在待同步队列，打开应用自动同步删除
         mainHandler.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
-            val gone = !RuleMirror.loadRules(this, packageName).any { it.key() == rule.key() }
+            val gone = !RuleMirrorStore.loadRules(this, packageName).any { it.key() == rule.key() }
             Toast.makeText(
                 this,
                 if (gone) R.string.delete_rule_done else R.string.delete_queued,

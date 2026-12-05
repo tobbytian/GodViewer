@@ -8,21 +8,22 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.godviewer.app.shared.GvJson
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.control.HostControlBridge
-import com.godviewer.app.data.RuleMirror
 import com.godviewer.app.shared.entry.EntryMode
 import com.godviewer.app.shared.entry.PopupIntercept
 import com.godviewer.app.shared.model.DialogRule
 import com.godviewer.app.shared.model.ViewRule
 import com.godviewer.app.target.edit.EditMode
 import com.godviewer.app.target.edit.EditModeNotification
+import com.godviewer.app.target.flutter.FlutterRuleManager
 import com.godviewer.app.target.hook.hookers.ActivityLifecycleHooker
+import com.godviewer.app.target.mirror.RuleMirrorPush
 import com.godviewer.app.target.popup.PopupDismiss
 import com.godviewer.app.target.rule.DialogRuleStore
 import com.godviewer.app.target.rule.ViewRuleManager
 import com.godviewer.app.target.ui.RuleManagerDialog
-import com.google.gson.Gson
 
 /**
  * Target-process receiver:
@@ -75,14 +76,15 @@ object TargetControlReceiver {
                     HostControlBridge.ACTION_DELETE_ALL_RULES -> {
                         // 权威规则在目标应用私有目录，只能在本进程删除；
                         // 空规则落盘会连带推送空镜像，宿主镜像目录随之清除。
-                        // 「全部规则」语义连带清空弹窗规则（dialog_rules.json）
+                        // 「全部规则」语义连带清空弹窗规则（dialog_rules.json）与 Flutter 规则
                         val removed = ViewRuleManager.deleteAllRules(
                             ActivityLifecycleHooker.liveActivities(),
                         )
                         val removedDialogs = DialogRuleStore.deleteAll()
+                        val removedFlutter = FlutterRuleManager.deleteAll()
                         GvLog.i(
                             TAG,
-                            "delete all rules received, removed=$removed dialogs=$removedDialogs",
+                            "delete all rules received, removed=$removed dialogs=$removedDialogs flutter=$removedFlutter",
                         )
                     }
                     HostControlBridge.ACTION_CLOSE_POPUPS -> {
@@ -100,7 +102,7 @@ object TargetControlReceiver {
                         // 弹窗规则权威同样在目标私有目录；按 key 定位删除后回推镜像
                         val json = intent.getStringExtra(HostControlBridge.EXTRA_DIALOG_RULES_JSON)
                         val incoming = runCatching {
-                            json?.let { Gson().fromJson(it, Array<DialogRule>::class.java) }
+                            json?.let { GvJson.gson.fromJson(it, Array<DialogRule>::class.java) }
                                 ?.toList()
                         }.getOrNull()
                         if (incoming.isNullOrEmpty()) {
@@ -115,7 +117,7 @@ object TargetControlReceiver {
                         // 落盘会自动回推镜像供宿主回读校验
                         val json = intent.getStringExtra(HostControlBridge.EXTRA_RULES_JSON)
                         val incoming = runCatching {
-                            json?.let { Gson().fromJson(it, Array<ViewRule>::class.java) }
+                            json?.let { GvJson.gson.fromJson(it, Array<ViewRule>::class.java) }
                                 ?.toList()
                         }.getOrNull()
                         if (incoming.isNullOrEmpty()) {
@@ -145,13 +147,13 @@ object TargetControlReceiver {
                         val viewJson =
                             intent.getStringExtra(HostControlBridge.EXTRA_RULES_JSON)
                         val incomingView = runCatching {
-                            viewJson?.let { Gson().fromJson(it, Array<ViewRule>::class.java) }
+                            viewJson?.let { GvJson.gson.fromJson(it, Array<ViewRule>::class.java) }
                                 ?.toList()
                         }.getOrNull().orEmpty().filter { it.packageName == ownPkg }
                         val dialogJson =
                             intent.getStringExtra(HostControlBridge.EXTRA_DIALOG_RULES_JSON)
                         val incomingDialog = runCatching {
-                            dialogJson?.let { Gson().fromJson(it, Array<DialogRule>::class.java) }
+                            dialogJson?.let { GvJson.gson.fromJson(it, Array<DialogRule>::class.java) }
                                 ?.toList()
                         }.getOrNull().orEmpty().filter { it.packageName == ownPkg }
                         if (incomingView.isEmpty() && incomingDialog.isEmpty()) {
@@ -189,7 +191,7 @@ object TargetControlReceiver {
                         GvLog.d(TAG, "mirror push requested")
                         mirrorExecutor.execute {
                             runCatching {
-                                RuleMirror.pushFromTarget(
+                                RuleMirrorPush.pushFromTarget(
                                     appCtx,
                                     appCtx.packageName,
                                     ViewRuleManager.allRules(),

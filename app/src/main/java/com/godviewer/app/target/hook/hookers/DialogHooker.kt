@@ -1,10 +1,9 @@
 package com.godviewer.app.target.hook.hookers
 
 import android.app.Dialog
-import android.view.ViewGroup
-import com.godviewer.app.target.rule.ViewRuleWindows
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.control.HostControlBridge
 import com.godviewer.app.shared.entry.PopupIntercept
@@ -16,6 +15,7 @@ import com.godviewer.app.target.hook.IHooker
 import com.godviewer.app.target.hook.MethodHookParam
 import com.godviewer.app.target.rule.DialogFingerprint
 import com.godviewer.app.target.rule.DialogRuleStore
+import com.godviewer.app.target.rule.ViewRuleWindows
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -55,8 +55,10 @@ class DialogHooker : IHooker {
                         dialog.window?.decorView?.let { root ->
                             val content = root.findViewById<ViewGroup>(android.R.id.content)
                             ViewRuleWindows.register(
-                                root, content?.getChildAt(0) ?: content ?: root,
-                                "dialog:${dialog.javaClass.name}", dialog.ownerActivity,
+                                root,
+                                content?.getChildAt(0) ?: content ?: root,
+                                "dialog:${dialog.javaClass.name}",
+                                dialog.ownerActivity,
                             )
                         }
                         val texts = DialogFingerprint.textsOf(dialog)

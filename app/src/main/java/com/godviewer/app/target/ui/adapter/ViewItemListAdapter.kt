@@ -6,7 +6,7 @@ import android.text.SpannableString
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.R
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.target.dialog.ModuleDialogUi

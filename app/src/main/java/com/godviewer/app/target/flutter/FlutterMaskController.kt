@@ -2,16 +2,21 @@ package com.godviewer.app.target.flutter
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
-import com.godviewer.app.IGNORE_HOOK
+import com.godviewer.app.shared.IGNORE_HOOK
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.target.flutter.FlutterRuleManager.FlutterRule
 import com.godviewer.app.target.hook.hookers.ActivityLifecycleHooker
@@ -46,6 +51,7 @@ object FlutterMaskController {
     private var decorRef: WeakReference<View>? = null
     private val masks = LinkedHashMap<String, MaskView>()
     private val nodeRect = Rect()
+    private val viewBounds = Rect()
     private val decorLoc = IntArray(2)
     private val viewLoc = IntArray(2)
 
@@ -97,16 +103,22 @@ object FlutterMaskController {
             masks.clear()
         }
         val rules = FlutterRuleManager.rulesForActivity(activity.componentName.className)
-        if (rules.isEmpty() || !FlutterBridge.flutterViewLocation(viewLoc)) {
+        if (rules.isEmpty() || !FlutterBridge.flutterViewBounds(viewBounds)) {
             clearInternal()
             return
         }
+        // 若有语义规则但语义树尚未同步，主动通过 AccessibilityNodeProvider 拉取一次
+        if (rules.any { !it.isAreaRule() }) {
+            FlutterBridge.syncFromProvider(force = false)
+        }
+        viewLoc[0] = viewBounds.left
+        viewLoc[1] = viewBounds.top
         decor.getLocationOnScreen(decorLoc)
-        val wanted = HashMap<String, Rect>(rules.size)
+        val wanted = HashMap<String, Pair<FlutterRule, Rect>>(rules.size)
         for (rule in rules) {
             val rect = rectForRule(activity, rule) ?: continue
             rect.offset(-decorLoc[0], -decorLoc[1])
-            wanted[rule.key()] = rect
+            wanted[rule.key()] = rule to rect
         }
         val decorGroup = decor as? ViewGroup ?: run {
             GvLog.w(TAG, "decor not a ViewGroup; skip masking")
@@ -121,8 +133,9 @@ object FlutterMaskController {
                 iterator.remove()
             }
         }
-        // 增改命中的遮罩（translation 定位 + 通用 LayoutParams，不依赖 decor 的具体布局类）
-        for ((key, rect) in wanted) {
+        // 增改命中的遮罩/画板覆绘层（translation 定位 + 通用 LayoutParams，不依赖 decor 的具体布局类）
+        for ((key, pair) in wanted) {
+            val (rule, rect) = pair
             val mask = masks[key] ?: MaskView(activity).also { newMask ->
                 masks[key] = newMask
                 runCatching {
@@ -134,7 +147,14 @@ object FlutterMaskController {
                     GvLog.w(TAG, "mask addView failed; skip this mask", it)
                     masks.remove(key)
                 }
-            } ?: continue
+            }
+            mask.bindRule(rule)
+            val lp = mask.layoutParams
+            if (lp != null && (lp.width != rect.width() || lp.height != rect.height())) {
+                lp.width = rect.width()
+                lp.height = rect.height()
+                mask.layoutParams = lp
+            }
             if (mask.width <= 0) {
                 // 刚 addView 尚未布局：先记录期望矩形，布局后由 sampleBackground 上色
                 mask.pendingRect = Rect(rect)
@@ -142,7 +162,13 @@ object FlutterMaskController {
             mask.translationX = rect.left.toFloat()
             mask.translationY = rect.top.toFloat()
             mask.pendingRect = Rect(rect)
-            mask.post { sampleBackground(mask) }
+            // 规则已指定固定填充色时直接上色，否则走 PixelCopy 采样四周背景色
+            val customBg = rule.overlayColor
+            if (customBg != null) {
+                mask.applyFillColor(customBg)
+            } else {
+                mask.post { sampleBackground(mask) }
+            }
         }
     }
 
@@ -157,7 +183,7 @@ object FlutterMaskController {
         mask.sampledRect = Rect(rect)
         val activity = ActivityLifecycleHooker.resumedActivity() ?: return
         if (Build.VERSION.SDK_INT < 26) {
-            mask.setBackgroundColor(FALLBACK_COLOR)
+            mask.applyFillColor(FALLBACK_COLOR)
             return
         }
         // 优先直接抓 Flutter 内容所在的 SurfaceView（合成更可靠），失败退 Window 整体
@@ -220,17 +246,17 @@ object FlutterMaskController {
                 if (result == PixelCopy.SUCCESS) {
                     val color = runCatching { ringColor(bitmap, sampleRect) }
                         .getOrDefault(FALLBACK_COLOR)
-                    mask.setBackgroundColor(color)
+                    mask.applyFillColor(color)
                     GvLog.d(TAG, "mask bg sampled via $sourceName color=#${Integer.toHexString(color)}")
                 } else {
                     GvLog.w(TAG, "pixel copy($sourceName) result=$result; fallback color")
-                    mask.setBackgroundColor(FALLBACK_COLOR)
+                    mask.applyFillColor(FALLBACK_COLOR)
                 }
                 bitmap.recycle()
             }
         }.onFailure {
             GvLog.w(TAG, "pixel copy($sourceName) failed; fallback color", it)
-            mask.setBackgroundColor(FALLBACK_COLOR)
+            mask.applyFillColor(FALLBACK_COLOR)
         }
     }
 
@@ -267,32 +293,106 @@ object FlutterMaskController {
     }
 
     /**
-     * 遮罩 View：吞掉该区域全部触摸（等效 GONE 的交互层）。
+     * 画板覆绘/遮罩 View：
+     * - 吞掉该区域全部触摸（等效 GONE 的交互层）；
+     * - 支持背景自适应擦除（hide）、自定义色块涂抹（paint）以及画板原地重绘文字（text）。
      * 编辑模式的管理走 Activity 级触摸拦截（本 View 已打 IGNORE_HOOK 不参与编辑命中）。
      */
     private class MaskView(activity: Activity) : View(activity) {
         var pendingRect: Rect? = null
         var sampledRect: Rect? = null
 
+        private var fillColor: Int = Color.TRANSPARENT
+        private var overlayText: String? = null
+        private var customTextColor: Int? = null
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+        }
+        private val minTextPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            11f,
+            resources.displayMetrics,
+        )
+        private val maxTextPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            20f,
+            resources.displayMetrics,
+        )
+        private val padPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            4f,
+            resources.displayMetrics,
+        )
+
         init {
             tag = IGNORE_HOOK
             isClickable = true
         }
 
+        fun bindRule(rule: FlutterRule) {
+            val nextText = if (rule.isTextRule()) rule.overlayText else null
+            val nextTextColor = rule.textColor
+            if (overlayText != nextText || customTextColor != nextTextColor) {
+                overlayText = nextText
+                customTextColor = nextTextColor
+                invalidate()
+            }
+        }
+
+        fun applyFillColor(color: Int) {
+            fillColor = color
+            setBackgroundColor(color)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val text = overlayText ?: return
+            if (width <= 0 || height <= 0) return
+
+            textPaint.color = customTextColor ?: contrastTextColor(fillColor)
+            val availW = (width - padPx * 2f).coerceAtLeast(1f)
+            var size = (height * 0.45f).coerceIn(minTextPx, maxTextPx)
+            textPaint.textSize = size
+            val measured = textPaint.measureText(text)
+            if (measured > availW && measured > 0f) {
+                size = (size * (availW / measured)).coerceAtLeast(minTextPx * 0.8f)
+                textPaint.textSize = size
+            }
+            val ellipsized = TextUtils.ellipsize(text, textPaint, availW, TextUtils.TruncateAt.END)
+            val fm = textPaint.fontMetrics
+            val baseline = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(ellipsized, 0, ellipsized.length, width * 0.5f, baseline, textPaint)
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean = true
+
+        private fun contrastTextColor(bg: Int): Int {
+            val luma = 0.299 * Color.red(bg) + 0.587 * Color.green(bg) + 0.114 * Color.blue(bg)
+            return if (luma >= 140.0) 0xFF1C1E22.toInt() else 0xFFF4F6F8.toInt()
+        }
     }
 
     private fun rectForRule(activity: Activity, rule: FlutterRule): Rect? {
-        val node = FlutterBridge.findNodeForRule(rule) ?: return null
-        if (node.isHidden) return null
-        if (!node.screenRect(viewLoc, nodeRect)) return null
-        if (nodeRect.isEmpty) return null
         // 版本守卫：应用升级后布局可能大改，错盖比不盖更糟
         if (rule.matchVersionCode != 0 &&
             rule.matchVersionCode != com.godviewer.app.target.rule.versionCode(activity)
         ) {
             return null
         }
+        // 路由守卫：规则声明了 Flutter 语义路由时仅在该路由生效
+        if (!rule.matchesRoute(FlutterBridge.routeName)) return null
+        if (rule.isAreaRule()) {
+            return if (FlutterRuleManager.denormalizeArea(rule, viewBounds, nodeRect)) {
+                Rect(nodeRect)
+            } else {
+                null
+            }
+        }
+        val node = FlutterBridge.findNodeForRule(rule) ?: return null
+        if (node.isHidden) return null
+        if (!node.screenRect(viewLoc, nodeRect)) return null
+        if (nodeRect.isEmpty) return null
         return Rect(nodeRect)
     }
 }

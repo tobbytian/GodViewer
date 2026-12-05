@@ -10,7 +10,7 @@ import com.godviewer.app.databinding.ActivityRuleEditBinding
 import com.godviewer.app.host.control.PendingCommandStore
 import com.godviewer.app.host.ui.HostActivity
 import com.godviewer.app.shared.model.ViewRule
-import com.google.gson.Gson
+import com.godviewer.app.shared.GvJson
 
 /**
  * Host-side rule edit: 每张卡 = 一个 changed* 属性组（开关决定是否生效），
@@ -29,7 +29,7 @@ class RuleMirrorRuleEditActivity : HostActivity() {
 
         packageName = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
         val json = intent.getStringExtra(EXTRA_RULE_JSON)
-        val parsed = runCatching { json?.let { Gson().fromJson(it, ViewRule::class.java) } }
+        val parsed = runCatching { json?.let { GvJson.gson.fromJson(it, ViewRule::class.java) } }
             .getOrNull()
         if (parsed == null) {
             finish()
@@ -212,7 +212,7 @@ class RuleMirrorRuleEditActivity : HostActivity() {
         }
         setResult(
             RESULT_OK,
-            Intent().putExtra(RuleMirrorRuleDetailActivity.EXTRA_RULE_JSON, Gson().toJson(edited)),
+            Intent().putExtra(RuleMirrorRuleDetailActivity.EXTRA_RULE_JSON, GvJson.gson.toJson(edited)),
         )
         finish()
     }

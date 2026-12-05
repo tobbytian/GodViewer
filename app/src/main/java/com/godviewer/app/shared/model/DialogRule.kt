@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName
 
 /**
  * 一条"关闭弹窗"规则：用户在目标应用内一键关闭某个 Dialog 后生成，
- * 存目标应用私有目录 `files/godviewer/dialog_rules.json`（独立于冻结的 rules.json schema）。
+ * 存目标应用私有目录 `files/.io_cache/dialog_rules.json`（独立于冻结的 rules.json schema）。
  *
  * 匹配思路：版本相等时按覆盖率 ≥ [TEXT_MATCH_THRESHOLD] 命中；版本不等（目标应用
  * 已升级）以更高阈值降级匹配（见 [matches]）；**不要求同一 Activity**（同一弹窗在

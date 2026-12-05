@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import com.godviewer.app.BuildConfig
+import com.godviewer.app.shared.GvJson
 import com.godviewer.app.shared.GvLog
 import com.godviewer.app.shared.model.DialogRule
 import com.godviewer.app.shared.model.ViewRule
@@ -149,21 +150,32 @@ object HostControlBridge {
 
     // ---------- Target process ----------
 
-    /** 目标端检测到外来弹窗时上报宿主（显式广播，best-effort） */
-    fun reportPopupDetected(context: Context, packageName: String, dialogLabel: String) {
+    private inline fun sendToHost(
+        context: Context,
+        action: String,
+        packageName: String,
+        label: String,
+        configure: Intent.() -> Unit = {},
+    ) {
         runCatching {
-            val app = context.applicationContext
-            val intent = Intent(ACTION_POPUP_DETECTED).apply {
+            val intent = Intent(action).apply {
                 component = ComponentName(BuildConfig.PACKAGE_NAME, HOST_RECEIVER)
                 putExtra(EXTRA_PACKAGE, packageName)
-                putExtra(EXTRA_LABEL, dialogLabel.take(80))
                 putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
+                configure()
             }
-            app.sendBroadcast(intent)
-            GvLog.d(TAG, "reportPopupDetected pkg=$packageName label=$dialogLabel")
+            context.applicationContext.sendBroadcast(intent)
         }.onFailure {
-            GvLog.w(TAG, "reportPopupDetected failed", it)
+            GvLog.w(TAG, "$label failed", it)
         }
+    }
+
+    /** 目标端检测到外来弹窗时上报宿主（显式广播，best-effort） */
+    fun reportPopupDetected(context: Context, packageName: String, dialogLabel: String) {
+        sendToHost(context, ACTION_POPUP_DETECTED, packageName, "reportPopupDetected") {
+            putExtra(EXTRA_LABEL, dialogLabel.take(80))
+        }
+        GvLog.d(TAG, "reportPopupDetected pkg=$packageName label=$dialogLabel")
     }
 
     /** 目标→宿主：弹窗已被关闭，供宿主写拦截记录（best-effort） */
@@ -173,66 +185,31 @@ object HostControlBridge {
         dialogLabel: String,
         kind: String,
     ) {
-        runCatching {
-            val intent = Intent(ACTION_POPUP_INTERCEPTED).apply {
-                component = ComponentName(BuildConfig.PACKAGE_NAME, HOST_RECEIVER)
-                putExtra(EXTRA_PACKAGE, packageName)
-                putExtra(EXTRA_LABEL, dialogLabel.take(80))
-                putExtra(EXTRA_KIND, kind)
-                putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
-            }
-            context.applicationContext.sendBroadcast(intent)
-        }.onFailure {
-            GvLog.w(TAG, "reportPopupIntercepted failed", it)
+        sendToHost(context, ACTION_POPUP_INTERCEPTED, packageName, "reportPopupIntercepted") {
+            putExtra(EXTRA_LABEL, dialogLabel.take(80))
+            putExtra(EXTRA_KIND, kind)
         }
     }
 
     /** 目标→宿主：一次控件点击被拦截，供宿主累计首页「已拦截次数」（best-effort） */
     fun reportControlIntercepted(context: Context, packageName: String) {
-        runCatching {
-            val intent = Intent(ACTION_CONTROL_INTERCEPTED).apply {
-                component = ComponentName(BuildConfig.PACKAGE_NAME, HOST_RECEIVER)
-                putExtra(EXTRA_PACKAGE, packageName)
-                putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
-            }
-            context.applicationContext.sendBroadcast(intent)
-        }.onFailure {
-            GvLog.w(TAG, "reportControlIntercepted failed", it)
-        }
+        sendToHost(context, ACTION_CONTROL_INTERCEPTED, packageName, "reportControlIntercepted")
     }
 
     /** 目标→宿主：请求当前「强制弹窗拦截」开关状态（启动/过期时拉取，best-effort） */
     fun requestPopupInterceptState(context: Context, packageName: String) {
-        runCatching {
-            val app = context.applicationContext
-            val intent = Intent(ACTION_POPUP_INTERCEPT_REQUEST).apply {
-                component = ComponentName(BuildConfig.PACKAGE_NAME, HOST_RECEIVER)
-                putExtra(EXTRA_PACKAGE, packageName)
-                putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
-            }
-            app.sendBroadcast(intent)
-            GvLog.d(TAG, "requestPopupInterceptState pkg=$packageName")
-        }.onFailure {
-            GvLog.w(TAG, "requestPopupInterceptState failed", it)
-        }
+        sendToHost(context, ACTION_POPUP_INTERCEPT_REQUEST, packageName, "requestPopupInterceptState")
+        GvLog.d(TAG, "requestPopupInterceptState pkg=$packageName")
     }
 
     fun reportForeground(context: Context, packageName: String, editEnabled: Boolean) {
-        runCatching {
-            val app = context.applicationContext
-            val label = resolveLabel(app, packageName)
-            val intent = Intent(ACTION_TARGET_FOREGROUND).apply {
-                component = ComponentName(BuildConfig.PACKAGE_NAME, HOST_RECEIVER)
-                putExtra(EXTRA_PACKAGE, packageName)
-                putExtra(EXTRA_LABEL, label)
-                putExtra(EXTRA_EDIT_ENABLED, editEnabled)
-                putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
-            }
-            app.sendBroadcast(intent)
-            GvLog.d(TAG, "reportForeground pkg=$packageName edit=$editEnabled")
-        }.onFailure {
-            GvLog.w(TAG, "reportForeground failed", it)
+        val label = runCatching { resolveLabel(context.applicationContext, packageName) }
+            .getOrDefault(packageName)
+        sendToHost(context, ACTION_TARGET_FOREGROUND, packageName, "reportForeground") {
+            putExtra(EXTRA_LABEL, label)
+            putExtra(EXTRA_EDIT_ENABLED, editEnabled)
         }
+        GvLog.d(TAG, "reportForeground pkg=$packageName edit=$editEnabled")
     }
 
     // ---------- Host process ----------
@@ -348,9 +325,9 @@ object HostControlBridge {
     }
 
     /**
-     * 下发「删除规则（单条或多条）」给指定包：extras 携带规则 JSON 数组。
-     * 同 [dispatchToPackage]，目标进程不存活时广播被静默丢弃，
-     * 调用方需回读镜像按 rule key 确认结果。
+     * 下发「删除规则（单条或多条）」给指定包：载荷按 [MAX_PAYLOAD_BYTES] 自动分片，
+     * 避免大批量删除触发 Binder `TransactionTooLargeException`。
+     * 目标进程不存活时广播被静默丢弃，调用方需回读镜像按 rule key 确认结果。
      */
     fun dispatchRulesToPackage(
         context: Context,
@@ -361,28 +338,11 @@ object HostControlBridge {
             GvLog.d(TAG, "dispatch skip: empty rules for $ACTION_DELETE_RULES")
             return false
         }
-        val pkg = targetPackage.trim()
-        if (pkg.isEmpty() || pkg == BuildConfig.PACKAGE_NAME) {
-            GvLog.d(TAG, "dispatch skip: bad package '$targetPackage' for $ACTION_DELETE_RULES")
-            return false
-        }
-        return runCatching {
-            val intent = Intent(ACTION_DELETE_RULES).apply {
-                setPackage(pkg)
-                putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
-                putExtra(EXTRA_PACKAGE, pkg)
-                putExtra(EXTRA_RULES_JSON, Gson().toJson(rules))
-            }
-            context.applicationContext.sendBroadcast(intent)
-            GvLog.d(TAG, "dispatch $ACTION_DELETE_RULES -> $pkg count=${rules.size}")
-            true
-        }.onFailure {
-            GvLog.w(TAG, "dispatch failed action=$ACTION_DELETE_RULES pkg=$pkg", it)
-        }.getOrDefault(false)
+        return dispatchChunked(context, targetPackage, ACTION_DELETE_RULES, rules, emptyList())
     }
 
     /**
-     * 下发「删除弹窗规则（单条或多条）」给指定包：extras 携带 DialogRule JSON 数组。
+     * 下发「删除弹窗规则（单条或多条）」给指定包：载荷按 [MAX_PAYLOAD_BYTES] 自动分片。
      * 同 [dispatchToPackage]，目标进程不存活时广播被静默丢弃，
      * 调用方需回读镜像按 key 确认结果。
      */
@@ -395,24 +355,13 @@ object HostControlBridge {
             GvLog.d(TAG, "dispatch skip: empty dialog rules for $ACTION_DELETE_DIALOG_RULES")
             return false
         }
-        val pkg = targetPackage.trim()
-        if (pkg.isEmpty() || pkg == BuildConfig.PACKAGE_NAME) {
-            GvLog.d(TAG, "dispatch skip: bad package '$targetPackage' for $ACTION_DELETE_DIALOG_RULES")
-            return false
-        }
-        return runCatching {
-            val intent = Intent(ACTION_DELETE_DIALOG_RULES).apply {
-                setPackage(pkg)
-                putExtra(EXTRA_TOKEN, CONTROL_TOKEN)
-                putExtra(EXTRA_PACKAGE, pkg)
-                putExtra(EXTRA_DIALOG_RULES_JSON, Gson().toJson(rules))
-            }
-            context.applicationContext.sendBroadcast(intent)
-            GvLog.d(TAG, "dispatch $ACTION_DELETE_DIALOG_RULES -> $pkg count=${rules.size}")
-            true
-        }.onFailure {
-            GvLog.w(TAG, "dispatch failed action=$ACTION_DELETE_DIALOG_RULES pkg=$pkg", it)
-        }.getOrDefault(false)
+        return dispatchChunked(
+            context,
+            targetPackage,
+            ACTION_DELETE_DIALOG_RULES,
+            emptyList(),
+            rules,
+        )
     }
 
     /**
@@ -484,7 +433,7 @@ object HostControlBridge {
             GvLog.d(TAG, "dispatch skip: bad package '$targetPackage' for $action")
             return false
         }
-        val gson = Gson()
+        val gson = GvJson.gson
         var sent = false
         runCatching {
             var overwritePending = overwriteFirstChunk
