@@ -46,7 +46,7 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
     AlertDialog(ModuleDialogUi.dialogContext(itemView)) {
     private val binding by lazy {
         LayoutBaseAttrDialogBinding.bind(
-            ModuleDialogUi.inflate(context, R.layout.layout_base_attr_dialog)
+            ModuleDialogUi.inflateEditorContent(context, R.layout.layout_base_attr_dialog)
         )
     }
 
@@ -391,7 +391,7 @@ abstract class BaseAttrDialog<T : BaseViewAttrData>(protected val itemView: View
     }
 
     protected fun appendAttrPanelView(@LayoutRes resId: Int): View {
-        val view = ModuleDialogUi.inflate(context, resId)
+        val view = ModuleDialogUi.inflateEditorContent(context, resId)
         appendAttrPanelView(view)
         return view
     }

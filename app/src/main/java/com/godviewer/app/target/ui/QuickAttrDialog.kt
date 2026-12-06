@@ -47,15 +47,13 @@ class QuickAttrDialog(
 
     private val binding by lazy {
         LayoutQuickAttrDialogBinding.bind(
-            ModuleDialogUi.inflate(context, R.layout.layout_quick_attr_dialog)
+            ModuleDialogUi.inflateEditorContent(context, R.layout.layout_quick_attr_dialog)
         )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
-        // 注入布局不得引用模块 @drawable（LayoutInflater 用目标 Context inflate，
-        // @drawable 会拿模块 ID 撞目标资源表直接崩）：缩略图底框改代码注入
         binding.previewImage.background = moduleRes.getDrawable(R.drawable.bg_thumb_frame, null)
         setupText()
         setupButtons()
