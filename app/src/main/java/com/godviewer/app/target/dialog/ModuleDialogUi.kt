@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.AssetManager
+import android.content.res.Resources
+import android.util.AttributeSet
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
@@ -170,12 +173,52 @@ object ModuleDialogUi {
         return null
     }
 
-    fun inflate(context: Context, @LayoutRes layoutId: Int): View {
-        val layout = moduleRes.getLayout(layoutId)
-        val view = LayoutInflater.from(context).inflate(layout, null, false)
+    fun inflate(context: Context, @LayoutRes layoutId: Int): View =
+        inflateWith(LayoutInflater.from(context), layoutId)
+
+    /** Keep the dialog window on the host context and resolve its content in the module table. */
+    fun inflateEditorContent(context: Context, @LayoutRes layoutId: Int): View {
+        val contentContext = EditorContentContext(context)
+        return inflateWith(LayoutInflater.from(contentContext), layoutId)
+    }
+
+    private fun inflateWith(inflater: LayoutInflater, @LayoutRes layoutId: Int): View {
+        val view = moduleRes.getLayout(layoutId).use { inflater.inflate(it, null, false) }
         markIgnoreTree(view)
         normalizeTree(view)
         return view
+    }
+
+    private class EditorContentContext(base: Context) : ContextThemeWrapper(
+        base,
+        android.R.style.Theme_DeviceDefault_Light_Dialog_Alert,
+    ) {
+        private val inflater by lazy { EditorContentInflater(this) }
+        private val contentTheme by lazy {
+            moduleRes.newTheme().apply {
+                applyStyle(android.R.style.Theme_DeviceDefault_Light_Dialog_Alert, true)
+            }
+        }
+
+        override fun getResources(): Resources = moduleRes
+        override fun getAssets(): AssetManager = moduleRes.assets
+        override fun getTheme(): Resources.Theme = contentTheme
+
+        override fun getSystemService(name: String): Any? =
+            if (name == Context.LAYOUT_INFLATER_SERVICE) inflater else super.getSystemService(name)
+    }
+
+    // Construct a fresh inflater so target Activity factories cannot replace editor widgets.
+    private class EditorContentInflater(context: Context) : LayoutInflater(context) {
+        override fun cloneInContext(newContext: Context): LayoutInflater = EditorContentInflater(newContext)
+
+        override fun onCreateView(name: String, attrs: AttributeSet): View {
+            try {
+                return createView(name, "android.widget.", attrs)
+            } catch (_: ClassNotFoundException) {
+                return super.onCreateView(name, attrs)
+            }
+        }
     }
 
     /**

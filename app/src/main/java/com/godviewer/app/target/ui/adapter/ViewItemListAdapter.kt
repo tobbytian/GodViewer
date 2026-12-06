@@ -2,7 +2,6 @@ package com.godviewer.app.target.ui.adapter
 
 import android.app.AlertDialog
 import android.content.Context
-import android.text.SpannableString
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -13,6 +12,7 @@ import com.godviewer.app.target.dialog.ModuleDialogUi
 import com.godviewer.app.databinding.LayoutImageBinding
 import com.godviewer.app.databinding.LayoutViewPreviewItemBinding
 import com.godviewer.app.target.glide.GlideApp
+import com.godviewer.app.target.rule.resourceNameOf
 
 class ViewItemListAdapter(
     private val views: List<View>,
@@ -30,7 +30,7 @@ class ViewItemListAdapter(
         val view = views[position]
         val inflateCtx = dialogContext ?: parent?.context ?: view.context
         val itemView: View = if (convertView == null) {
-            ModuleDialogUi.inflate(inflateCtx, R.layout.layout_view_preview_item)
+            ModuleDialogUi.inflateEditorContent(inflateCtx, R.layout.layout_view_preview_item)
         } else {
             convertView
         }
@@ -44,12 +44,14 @@ class ViewItemListAdapter(
         binding.viewImage.setOnClickListener {
             showViewImageDialog(view, inflateCtx)
         }
-        binding.viewName.text = SpannableString(view::class.java.name)
+        val resourceName = resourceNameOf(view)
+        binding.viewName.text = if (resourceName == null) view.javaClass.name
+        else "${view.javaClass.name}\n$resourceName"
         return itemView
     }
 
     private fun showViewImageDialog(view: View, dialogContext: Context) {
-        val itemView = ModuleDialogUi.inflate(dialogContext, R.layout.layout_image)
+        val itemView = ModuleDialogUi.inflateEditorContent(dialogContext, R.layout.layout_image)
         val binding = LayoutImageBinding.bind(itemView)
 
         val dialog = AlertDialog.Builder(ModuleDialogUi.wrap(dialogContext))
